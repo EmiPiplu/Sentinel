@@ -1,0 +1,14 @@
+# Rust build output
+/target/
+
+# Editor settings
+/.vscode/
+
+# Firmware
+/OVMF.fd
+
+# Boot and runtime artifacts
+/disk/EFI/BOOT/BOOTX64.EFI
+/disk/kernel.elf
+/disk/initrd.img
+/disk/NvVars
