@@ -15,24 +15,15 @@ const _: () = {
     assert!(core::mem::size_of::<GenericAddress>() == 16);
     assert!(core::mem::align_of::<GenericAddress>() == 8);
 
-    assert!(core::mem::offset_of!(
-        GenericAddress, address_space
-    ) == 8);
+    assert!(core::mem::offset_of!(GenericAddress, address_space) == 8);
 };
 
 impl GenericAddress {
-    pub fn parse(
-        data: &[u8],
-        offset: usize,
-    ) -> Option<Self> {
-        let bytes = data.get(
-            offset..offset.checked_add(12)?
-        )?;
+    pub fn parse(data: &[u8], offset: usize) -> Option<Self> {
+        let bytes = data.get(offset..offset.checked_add(12)?)?;
 
         Some(Self {
-            address: u64::from_le_bytes(
-                bytes[4..12].try_into().ok()?
-            ),
+            address: u64::from_le_bytes(bytes[4..12].try_into().ok()?),
 
             address_space: bytes[0],
             bit_width: bytes[1],
@@ -77,4 +68,3 @@ impl GenericAddress {
         }
     }
 }
-

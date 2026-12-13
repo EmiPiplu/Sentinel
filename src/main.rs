@@ -4,32 +4,33 @@
 use core::panic::PanicInfo;
 
 mod acpi;
-mod boot_info;
-mod cache;
-mod memory_types;
-mod cpu;
+mod acpi_diagnostics;
 mod acpi_gas;
-mod fadt;
-mod pci;
+mod boot_info;
 mod boot_protocol;
+mod boot_request;
+mod cache;
+mod cpu;
 mod cpu_state;
-mod transition;
 mod diagnostics;
 mod elf;
+mod fadt;
 mod firmware;
 mod handoff;
 mod handoff_data;
 mod initrd;
+mod loader;
 mod madt;
 mod mcfg;
-mod acpi_diagnostics;
-mod loader;
-mod paging;
-mod stack;
-mod smbios;
-mod topology;
-mod uefi;
 mod memory_diagnostics;
+mod memory_types;
+mod paging;
+mod pci;
+mod smbios;
+mod stack;
+mod topology;
+mod transition;
+mod uefi;
 mod virtualisation;
 
 use diagnostics::MenuAction;
@@ -266,6 +267,32 @@ pub extern "efiapi" fn efi_main(
     console.write_u64_dec(loaded_kernel.load_segment_count as u64);
     console.write_line("");
 
+    console.write_str("Framebuffer requested: ");
+
+    console.write_line(
+        if loaded_kernel
+            .request
+            .wants_tag(boot_protocol::TAG_FRAMEBUFFER)
+        {
+            "YES"
+        } else {
+            "NO"
+        },
+    );
+
+    console.write_str("Framebuffer required: ");
+
+    console.write_line(
+        if loaded_kernel
+            .request
+            .requires_tag(boot_protocol::TAG_FRAMEBUFFER)
+        {
+            "YES"
+        } else {
+            "NO"
+        },
+    );
+
     let initrd = match unsafe { initrd::load_initrd(&boot_services, &root, &mut console) } {
         Ok(initrd) => initrd,
         Err(status) => {
@@ -378,9 +405,7 @@ pub extern "efiapi" fn efi_main(
         return EFI_LOAD_ERROR;
     }
 
-    let efer = unsafe {
-        cpu_state::read_msr(0xC000_0080)
-    };
+    let efer = unsafe { cpu_state::read_msr(0xC000_0080) };
 
     let cr0 = cpu_state::read_cr0();
     let cr4 = cpu_state::read_cr4();
@@ -395,20 +420,22 @@ pub extern "efiapi" fn efi_main(
         return EFI_LOAD_ERROR;
     }
 
-    if cr4 & (
-        (1 << 12) | // LA57
+    if cr4
+        & (
+            (1 << 12) | // LA57
         (1 << 17) | // PCIDE
-        (1 << 23)   // CET
-    ) != 0 {
+        (1 << 23)
+            // CET
+        )
+        != 0
+    {
         console.write_line("Unsupported paging configuration.");
         return EFI_LOAD_ERROR;
     }
 
     console.write_line("Paging protection checks PASSED.");
 
-    let pat = match unsafe {
-        memory_types::Pat::capture()
-    } {
+    let pat = match unsafe { memory_types::Pat::capture() } {
         Some(pat) => pat,
 
         None => {
@@ -417,9 +444,7 @@ pub extern "efiapi" fn efi_main(
         }
     };
 
-    let mtrrs = match unsafe {
-        memory_types::Mtrrs::capture()
-    } {
+    let mtrrs = match unsafe { memory_types::Mtrrs::capture() } {
         Some(mtrrs) => mtrrs,
 
         None => {
@@ -428,26 +453,16 @@ pub extern "efiapi" fn efi_main(
         }
     };
 
-    memory_types::dump(
-        &mut console,
-        &pat,
-        &mtrrs,
-    );
+    memory_types::dump(&mut console, &pat, &mtrrs);
 
-    if pat.memory_type(0) != Some(6)
-        || pat.memory_type(3) != Some(0)
-    {
-        console.write_line(
-            "Unsupported bootstrap PAT layout."
-        );
+    if pat.memory_type(0) != Some(6) || pat.memory_type(3) != Some(0) {
+        console.write_line("Unsupported bootstrap PAT layout.");
 
         return EFI_LOAD_ERROR;
     }
 
     if memory_types::global_cache_disabled() {
-        console.write_line(
-            "Unsupported global cache configuration."
-        );
+        console.write_line("Unsupported global cache configuration.");
 
         return EFI_LOAD_ERROR;
     }
@@ -462,8 +477,6 @@ pub extern "efiapi" fn efi_main(
             return status;
         }
     };
-
-
 
     console.write_line("Mapping kernel virtual addresses...");
 
@@ -509,9 +522,7 @@ pub extern "efiapi" fn efi_main(
         }
     };
 
-    console.write_line(
-        "Obtaining preliminary memory map..."
-    );
+    console.write_line("Obtaining preliminary memory map...");
 
     let preliminary_map = match unsafe {
         boot_services.get_memory_map_into(
@@ -522,32 +533,25 @@ pub extern "efiapi" fn efi_main(
         Ok(map) => map,
 
         Err(status) => {
-            console.write_line(
-                "Failed to obtain preliminary memory map."
-            );
+            console.write_line("Failed to obtain preliminary memory map.");
 
             return status;
         }
     };
 
     console.write_str("Memory descriptors: ");
-    console.write_u64_dec(
-        preliminary_map.descriptor_count() as u64
-    );
+    console.write_u64_dec(preliminary_map.descriptor_count() as u64);
     console.write_line("");
 
-    let physical_bits =
-        match cpu_features.physical_address_bits {
-            Some(bits) => bits,
+    let physical_bits = match cpu_features.physical_address_bits {
+        Some(bits) => bits,
 
-            None => {
-                console.write_line(
-                    "Physical address width unavailable."
-                );
+        None => {
+            console.write_line("Physical address width unavailable.");
 
-                return EFI_LOAD_ERROR;
-            }
-        };
+            return EFI_LOAD_ERROR;
+        }
+    };
 
     console.write_line("Constructing sparse direct map...");
 
@@ -562,9 +566,7 @@ pub extern "efiapi" fn efi_main(
         Ok(first_large) => first_large,
 
         Err(status) => {
-            console.write_line(
-                "Failed to construct sparse direct map."
-            );
+            console.write_line("Failed to construct sparse direct map.");
 
             return status;
         }
@@ -606,8 +608,6 @@ pub extern "efiapi" fn efi_main(
         return status;
     }
 
-    
-
     console.write_line("Protecting boot memory aliases...");
 
     if let Err(status) = unsafe {
@@ -628,18 +628,12 @@ pub extern "efiapi" fn efi_main(
 
     console.write_line("Allocating transition environment...");
 
-    let transition = match unsafe {
-        transition::Transition::allocate(
-            &boot_services,
-            &mut console,
-        )
-    } {
+    let transition = match unsafe { transition::Transition::allocate(&boot_services, &mut console) }
+    {
         Ok(transition) => transition,
 
         Err(status) => {
-            console.write_line(
-                "Failed to allocate transition environment."
-            );
+            console.write_line("Failed to allocate transition environment.");
 
             console.write_str("EFI status: ");
             console.write_u64_hex(status as u64);
@@ -649,60 +643,33 @@ pub extern "efiapi" fn efi_main(
         }
     };
 
-    console.write_line(
-        "Mapping dedicated transition environment..."
-    );
+    console.write_line("Mapping dedicated transition environment...");
 
-    if let Err(status) = unsafe {
-        address_space.map_transition(
-            &boot_services,
-            &transition,
-        )
-    } {
-        console.write_line(
-            "Failed to map transition environment."
-        );
+    if let Err(status) = unsafe { address_space.map_transition(&boot_services, &transition) } {
+        console.write_line("Failed to map transition environment.");
 
         return status;
     }
 
-    console.write_line(
-        "Transition mappings complete."
-    );
+    console.write_line("Transition mappings complete.");
 
-    console.write_line(
-        "Validating transition address space..."
-    );
+    console.write_line("Validating transition address space...");
 
-    if let Err(status) = unsafe {
-        address_space.validate_transition_mappings(
-            &transition,
-        )
-    } {
-        console.write_line(
-            "Transition mapping validation FAILED."
-        );
+    if let Err(status) = unsafe { address_space.validate_transition_mappings(&transition) } {
+        console.write_line("Transition mapping validation FAILED.");
 
         return status;
     }
 
-    console.write_line(
-        "Transition mapping validation PASSED."
-    );
+    console.write_line("Transition mapping validation PASSED.");
 
-    console.write_line(
-        "Validating page-table accessibility..."
-    );
+    console.write_line("Validating page-table accessibility...");
 
-    let table_count = match unsafe {
-        address_space.validate_page_table_access()
-    } {
+    let table_count = match unsafe { address_space.validate_page_table_access() } {
         Ok(count) => count,
 
         Err(status) => {
-            console.write_line(
-                "Page-table accessibility check FAILED."
-            );
+            console.write_line("Page-table accessibility check FAILED.");
 
             return status;
         }
@@ -712,41 +679,30 @@ pub extern "efiapi" fn efi_main(
     console.write_u64_dec(table_count);
     console.write_line("");
 
-    console.write_line(
-        "Page-table accessibility check PASSED."
-    );
+    console.write_line("Page-table accessibility check PASSED.");
 
-    console.write_line(
-        "Resolving effective mapping types..."
-    );
+    console.write_line("Resolving effective mapping types...");
 
     let mut wb_bytes = 0u64;
     let mut uc_bytes = 0u64;
     let mut mapping_count = 0u64;
 
     let result = unsafe {
-        address_space.walk_effective_mappings(
-            &pat,
-            &mtrrs,
-            physical_bits,
-            |mapping| {
-                match mapping.cache_type {
-                    0 => uc_bytes += mapping.length,
-                    3 => wb_bytes += mapping.length,
-                    _ => return Err(EFI_LOAD_ERROR),
-                }
+        address_space.walk_effective_mappings(&pat, &mtrrs, physical_bits, |mapping| {
+            match mapping.cache_type {
+                0 => uc_bytes += mapping.length,
+                3 => wb_bytes += mapping.length,
+                _ => return Err(EFI_LOAD_ERROR),
+            }
 
-                mapping_count += 1;
+            mapping_count += 1;
 
-                Ok(())
-            },
-        )
+            Ok(())
+        })
     };
 
     if let Err(status) = result {
-        console.write_line(
-            "Effective mapping resolution FAILED."
-        );
+        console.write_line("Effective mapping resolution FAILED.");
 
         return status;
     }
@@ -763,9 +719,7 @@ pub extern "efiapi" fn efi_main(
     console.write_u64_hex(uc_bytes);
     console.write_line("");
 
-    console.write_line(
-        "Effective mapping resolution PASSED."
-    );
+    console.write_line("Effective mapping resolution PASSED.");
 
     console.write_str("Transition code:  ");
     console.write_u64_hex(transition.code_start);

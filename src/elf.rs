@@ -8,6 +8,7 @@ pub const ELF_VERSION_CURRENT: u32 = 1;
 pub const ELF_PROGRAM_TYPE_LOAD: u32 = 1;
 pub const ELF_PROGRAM_FLAG_EXECUTE: u32 = 1;
 pub const ELF_PROGRAM_FLAG_WRITE: u32 = 2;
+pub const ELF_PROGRAM_TYPE_NOTE: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -87,5 +88,9 @@ impl Elf64ProgramHeader {
 
     pub fn is_executable(&self) -> bool {
         (self.flags & ELF_PROGRAM_FLAG_EXECUTE) != 0
+    }
+
+    pub fn is_note(&self) -> bool {
+        self.program_type == ELF_PROGRAM_TYPE_NOTE
     }
 }

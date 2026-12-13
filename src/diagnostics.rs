@@ -1,55 +1,33 @@
 use crate::cpu::CpuFeatures;
 
+use crate::acpi_diagnostics::{AcpiRoot, AcpiTable};
+use crate::acpi_gas::GenericAddress;
 use crate::cache::CpuCaches;
 use crate::cpu_state::CpuState;
+use crate::fadt::Fadt;
 use crate::firmware::{table_name, FirmwareInfo};
+use crate::madt::{polarity_name, trigger_name, Madt, MadtRecord};
+use crate::mcfg::Mcfg;
+use crate::memory_diagnostics::{MemorySnapshot, MEMORY_TYPE_COUNT};
+use crate::pci::*;
 use crate::topology::{level_name, CpuTopology};
 use crate::uefi::console::Console;
 use crate::uefi::input::*;
+use crate::uefi::pci_io::{PciLocation, PCI_IO_PROTOCOL_GUID};
 use crate::uefi::{BootServices, EfiStatus, EFI_UNSUPPORTED};
-use crate::virtualisation::{SvmCapabilities, SvmFirmwareState};
-use crate::acpi_diagnostics::{
-    AcpiRoot,
-    AcpiTable,
-};
-use crate::pci::*;
-use crate::uefi::pci_io::{
-    PciLocation,
-    PCI_IO_PROTOCOL_GUID,
-};
-use crate::madt::{
-    Madt,
-    MadtRecord,
-    polarity_name,
-    trigger_name,
-};
-use crate::mcfg::Mcfg;
 use crate::uefi::{EfiSystemTable, EFI_LOAD_ERROR};
-use crate::memory_diagnostics::{
-    MemorySnapshot,
-    MEMORY_TYPE_COUNT,
-};
-use crate::acpi_gas::GenericAddress;
-use crate::fadt::Fadt;
+use crate::virtualisation::{SvmCapabilities, SvmFirmwareState};
 
 use crate::uefi::memory::memory_type_name;
 
-use crate::smbios::{
-    Smbios,
-    SmbiosRecord,
-    record_name,
-    memory_kind_name,
-};
+use crate::smbios::{memory_kind_name, record_name, Smbios, SmbiosRecord};
 
 pub enum MenuAction {
     Boot,
     Exit,
 }
 
-fn print_pci_location(
-    console: &mut Console,
-    location: &PciLocation,
-) {
+fn print_pci_location(console: &mut Console, location: &PciLocation) {
     console.write_hex_fixed(location.segment as u64, 4);
     console.write_str(":");
 
@@ -64,22 +42,13 @@ fn print_pci_location(
     console.write_line("");
 }
 
-fn render_pci_device(
-    console: &mut Console,
-    device: &PciDevice,
-) {
+fn render_pci_device(console: &mut Console, device: &PciDevice) {
     let d = &device.descriptor;
 
     console.write_str("Location: ");
     print_pci_location(console, &d.location);
 
-    console.write_line(
-        class_name(
-            d.class,
-            d.subclass,
-            d.programming_interface,
-        )
-    );
+    console.write_line(class_name(d.class, d.subclass, d.programming_interface));
 
     console.write_line("");
 
@@ -97,62 +66,34 @@ fn render_pci_device(
 
     register_row(console, "Revision", d.revision as u64);
 
-    register_row(
-        console,
-        "Header type",
-        device.header_kind() as u64,
-    );
+    register_row(console, "Header type", device.header_kind() as u64);
 
-    boolean_row(
-        console,
-        "Multifunction bit",
-        device.multifunction(),
-    );
+    boolean_row(console, "Multifunction bit", device.multifunction());
 
     if let Some((vendor, id)) = device.subsystem_ids() {
         register_row(console, "Subsystem vendor", vendor as u64);
         register_row(console, "Subsystem ID", id as u64);
     }
 
-    if let Some((primary, secondary, subordinate)) =
-        device.bridge_buses()
-    {
+    if let Some((primary, secondary, subordinate)) = device.bridge_buses() {
         decimal_row(console, "Primary bus", primary as u64);
         decimal_row(console, "Secondary bus", secondary as u64);
         decimal_row(console, "Subordinate bus", subordinate as u64);
     }
 }
 
-fn render_pci_resources(
-    console: &mut Console,
-    device: &PciDevice,
-) {
+fn render_pci_resources(console: &mut Console, device: &PciDevice) {
     console.write_str("Location: ");
-    print_pci_location(
-        console,
-        &device.descriptor.location,
-    );
+    print_pci_location(console, &device.descriptor.location);
 
     register_row(console, "Command", device.command() as u64);
     register_row(console, "Status", device.status() as u64);
 
-    boolean_row(
-        console,
-        "I/O space enabled",
-        device.command() & 1 != 0,
-    );
+    boolean_row(console, "I/O space enabled", device.command() & 1 != 0);
 
-    boolean_row(
-        console,
-        "Memory space enabled",
-        device.command() & 2 != 0,
-    );
+    boolean_row(console, "Memory space enabled", device.command() & 2 != 0);
 
-    boolean_row(
-        console,
-        "Bus mastering enabled",
-        device.command() & 4 != 0,
-    );
+    boolean_row(console, "Bus mastering enabled", device.command() & 4 != 0);
 
     boolean_row(
         console,
@@ -212,9 +153,7 @@ fn pci_information(
     keyboard: &Keyboard,
     boot_services: &BootServices,
 ) -> Result<(), EfiStatus> {
-    let handles = match boot_services.locate_handles(
-        &PCI_IO_PROTOCOL_GUID
-    ) {
+    let handles = match boot_services.locate_handles(&PCI_IO_PROTOCOL_GUID) {
         Ok(handles) => handles,
 
         Err(EFI_NOT_FOUND) => {
@@ -225,9 +164,7 @@ fn pci_information(
                 "=== PCI DEVICES ===",
                 1,
                 |console, _| {
-                    console.write_line(
-                        "No PCI I/O handles found."
-                    );
+                    console.write_line("No PCI I/O handles found.");
                 },
             );
         }
@@ -235,7 +172,8 @@ fn pci_information(
         Err(status) => return Err(status),
     };
 
-    let page_count = handles.len()
+    let page_count = handles
+        .len()
         .checked_mul(2)
         .and_then(|count| count.checked_add(1))
         .ok_or(EFI_LOAD_ERROR)?;
@@ -248,25 +186,15 @@ fn pci_information(
         page_count,
         |console, page| {
             if page == 0 {
-                decimal_row(
-                    console,
-                    "PCI I/O handles",
-                    handles.len() as u64,
-                );
+                decimal_row(console, "PCI I/O handles", handles.len() as u64);
 
                 console.write_line("");
-                console.write_line(
-                    "Enumeration: UEFI PCI I/O"
-                );
+                console.write_line("Enumeration: UEFI PCI I/O");
 
-                console.write_line(
-                    "Configuration access: Read only"
-                );
+                console.write_line("Configuration access: Read only");
 
                 console.write_line("");
-                console.write_line(
-                    "Two pages per PCI handle."
-                );
+                console.write_line("Two pages per PCI handle.");
 
                 return;
             }
@@ -279,58 +207,34 @@ fn pci_information(
                 return;
             };
 
-            match PciDevice::discover(
-                boot_services,
-                handle,
-            ) {
+            match PciDevice::discover(boot_services, handle) {
                 Ok(device) => {
                     if resources {
-                        render_pci_resources(
-                            console, &device
-                        );
+                        render_pci_resources(console, &device);
                     } else {
-                        render_pci_device(
-                            console, &device
-                        );
+                        render_pci_device(console, &device);
                     }
                 }
 
                 Err(status) => {
-                    console.write_line(
-                        "Unable to read PCI function."
-                    );
+                    console.write_line("Unable to read PCI function.");
 
-                    register_row(
-                        console,
-                        "EFI status",
-                        status as u64,
-                    );
+                    register_row(console, "EFI status", status as u64);
                 }
             }
         },
     )
 }
 
-fn render_gas(
-    console: &mut Console,
-    gas: &GenericAddress,
-) {
+fn render_gas(console: &mut Console, gas: &GenericAddress) {
     console.write_str("Address space: ");
     console.write_line(gas.address_space_name());
 
     register_row(console, "Address", gas.address);
 
-    decimal_row(
-        console,
-        "Register bit width",
-        gas.bit_width as u64,
-    );
+    decimal_row(console, "Register bit width", gas.bit_width as u64);
 
-    decimal_row(
-        console,
-        "Register bit offset",
-        gas.bit_offset as u64,
-    );
+    decimal_row(console, "Register bit offset", gas.bit_offset as u64);
 
     console.write_str("Access size: ");
     console.write_line(gas.access_size_name());
@@ -342,22 +246,15 @@ fn fadt_information(
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe {
-        FirmwareInfo::capture(system_table)
-    }.ok_or(EFI_LOAD_ERROR)?;
+    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
 
-    let memory =
-        MemorySnapshot::capture(boot_services)?;
+    let memory = MemorySnapshot::capture(boot_services)?;
 
     let table = unsafe {
-        AcpiRoot::discover(&firmware, &memory)
-            .and_then(|acpi| {
-                acpi.find_table(&memory, b"FACP")
-            })
+        AcpiRoot::discover(&firmware, &memory).and_then(|acpi| acpi.find_table(&memory, b"FACP"))
     };
 
-    let fadt = table.as_ref()
-        .and_then(Fadt::parse);
+    let fadt = table.as_ref().and_then(Fadt::parse);
 
     let Some(fadt) = fadt else {
         return page_viewer(
@@ -367,9 +264,7 @@ fn fadt_information(
             "=== FADT INFORMATION ===",
             1,
             |console, _| {
-                console.write_line(
-                    "FADT unavailable or malformed."
-                );
+                console.write_line("FADT unavailable or malformed.");
             },
         );
     };
@@ -392,52 +287,29 @@ fn fadt_information(
     )
 }
 
-
-fn render_fadt_page(
-    console: &mut Console,
-    fadt: &Fadt<'_>,
-    page: usize,
-) {
+fn render_fadt_page(console: &mut Console, fadt: &Fadt<'_>, page: usize) {
     match page {
         0 => {
-            register_row(
-                console, "Table address", fadt.address,
-            );
+            register_row(console, "Table address", fadt.address);
 
-            decimal_row(
-                console, "Revision", fadt.revision as u64,
-            );
+            decimal_row(console, "Revision", fadt.revision as u64);
 
-            decimal_row(
-                console, "Length", fadt.length as u64,
-            );
+            decimal_row(console, "Length", fadt.length as u64);
 
             console.write_str("Power profile: ");
             console.write_line(fadt.profile_name());
 
-            register_row(
-                console, "Feature flags", fadt.flags as u64,
-            );
+            register_row(console, "Feature flags", fadt.flags as u64);
 
             if let Some(flags) = fadt.boot_flags {
-                register_row(
-                    console, "Boot flags", flags as u64,
-                );
+                register_row(console, "Boot flags", flags as u64);
             }
 
             console.write_line("");
 
-            boolean_row(
-                console,
-                "Hardware-reduced ACPI",
-                fadt.hardware_reduced(),
-            );
+            boolean_row(console, "Hardware-reduced ACPI", fadt.hardware_reduced());
 
-            boolean_row(
-                console,
-                "Low-power S0 idle",
-                fadt.low_power_s0(),
-            );
+            boolean_row(console, "Low-power S0 idle", fadt.low_power_s0());
 
             if let Some(address) = fadt.dsdt_address {
                 register_row(console, "DSDT", address);
@@ -479,9 +351,7 @@ fn render_fadt_page(
                 render_gas(console, &gas);
 
                 if let Some(value) = fadt.reset_value() {
-                    register_row(
-                        console, "Reset value", value as u64,
-                    );
+                    register_row(console, "Reset value", value as u64);
                 }
             } else {
                 console.write_line("Reset register unavailable.");
@@ -514,33 +384,23 @@ fn render_fadt_page(
             console.write_line("");
 
             if let Some(sci) = fadt.word(46) {
-                decimal_row(
-                    console, "SCI interrupt", sci as u64,
-                );
+                decimal_row(console, "SCI interrupt", sci as u64);
             }
 
             if let Some(port) = fadt.dword(48) {
-                register_row(
-                    console, "SMI command port", port as u64,
-                );
+                register_row(console, "SMI command port", port as u64);
             }
 
             if let Some(value) = fadt.byte(52) {
-                register_row(
-                    console, "ACPI enable command", value as u64,
-                );
+                register_row(console, "ACPI enable command", value as u64);
             }
 
             if let Some(value) = fadt.byte(53) {
-                register_row(
-                    console, "ACPI disable command", value as u64,
-                );
+                register_row(console, "ACPI disable command", value as u64);
             }
 
             if let Some(timer) = fadt.register_block(5) {
-                if timer.legacy_address.is_some()
-                    || timer.extended_address.is_some()
-                {
+                if timer.legacy_address.is_some() || timer.extended_address.is_some() {
                     decimal_row(
                         console,
                         "PM timer counter bits",
@@ -553,8 +413,7 @@ fn render_fadt_page(
         }
 
         _ => {
-            let Some(block) = fadt.register_block(page - 5)
-            else {
+            let Some(block) = fadt.register_block(page - 5) else {
                 return;
             };
 
@@ -562,21 +421,13 @@ fn render_fadt_page(
             console.write_line("");
 
             if let Some(address) = block.legacy_address {
-                register_row(
-                    console,
-                    "Legacy I/O address",
-                    address as u64,
-                );
+                register_row(console, "Legacy I/O address", address as u64);
             } else {
                 console.write_line("Legacy address: Not reported");
             }
 
             if let Some(length) = block.length_bytes {
-                decimal_row(
-                    console,
-                    "Block length (bytes)",
-                    length as u64,
-                );
+                decimal_row(console, "Block length (bytes)", length as u64);
             }
 
             console.write_line("");
@@ -597,22 +448,15 @@ fn mcfg_information(
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe {
-        FirmwareInfo::capture(system_table)
-    }.ok_or(EFI_LOAD_ERROR)?;
+    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
 
-    let memory =
-        MemorySnapshot::capture(boot_services)?;
+    let memory = MemorySnapshot::capture(boot_services)?;
 
     let table = unsafe {
-        AcpiRoot::discover(&firmware, &memory)
-            .and_then(|acpi| {
-                acpi.find_table(&memory, b"MCFG")
-            })
+        AcpiRoot::discover(&firmware, &memory).and_then(|acpi| acpi.find_table(&memory, b"MCFG"))
     };
 
-    let mcfg = table.as_ref()
-        .and_then(Mcfg::parse);
+    let mcfg = table.as_ref().and_then(Mcfg::parse);
 
     let Some(mcfg) = mcfg else {
         return page_viewer(
@@ -622,9 +466,7 @@ fn mcfg_information(
             "=== PCI EXPRESS CONFIGURATION ===",
             1,
             |console, _| {
-                console.write_line(
-                    "MCFG unavailable or malformed."
-                );
+                console.write_line("MCFG unavailable or malformed.");
             },
         );
     };
@@ -637,23 +479,11 @@ fn mcfg_information(
         mcfg.allocation_count + 1,
         |console, page| {
             if page == 0 {
-                register_row(
-                    console,
-                    "MCFG address",
-                    mcfg.address,
-                );
+                register_row(console, "MCFG address", mcfg.address);
 
-                decimal_row(
-                    console,
-                    "Revision",
-                    mcfg.revision as u64,
-                );
+                decimal_row(console, "Revision", mcfg.revision as u64);
 
-                decimal_row(
-                    console,
-                    "ECAM allocations",
-                    mcfg.allocation_count as u64,
-                );
+                decimal_row(console, "ECAM allocations", mcfg.allocation_count as u64);
 
                 console.write_line("");
                 console.write_line("Checksum: VALID");
@@ -663,49 +493,23 @@ fn mcfg_information(
                 return;
             }
 
-            let Some(entry) =
-                mcfg.allocation(page - 1)
-            else {
+            let Some(entry) = mcfg.allocation(page - 1) else {
                 return;
             };
 
-            decimal_row(
-                console,
-                "PCI segment",
-                entry.segment as u64,
-            );
+            decimal_row(console, "PCI segment", entry.segment as u64);
 
-            decimal_row(
-                console,
-                "Starting bus",
-                entry.start_bus as u64,
-            );
+            decimal_row(console, "Starting bus", entry.start_bus as u64);
 
-            decimal_row(
-                console,
-                "Ending bus",
-                entry.end_bus as u64,
-            );
+            decimal_row(console, "Ending bus", entry.end_bus as u64);
 
-            decimal_row(
-                console,
-                "Bus count",
-                entry.bus_count() as u64,
-            );
+            decimal_row(console, "Bus count", entry.bus_count() as u64);
 
             console.write_line("");
 
-            register_row(
-                console,
-                "ECAM base",
-                entry.base_address,
-            );
+            register_row(console, "ECAM base", entry.base_address);
 
-            register_row(
-                console,
-                "Region start",
-                entry.region_start().unwrap(),
-            );
+            register_row(console, "Region start", entry.region_start().unwrap());
 
             register_row(
                 console,
@@ -721,44 +525,23 @@ fn mcfg_information(
 
             console.write_line("");
 
-            decimal_row(
-                console,
-                "Configuration bytes per function",
-                4096,
-            );
+            decimal_row(console, "Configuration bytes per function", 4096);
 
-            decimal_row(
-                console,
-                "Functions per device",
-                8,
-            );
+            decimal_row(console, "Functions per device", 8);
 
-            decimal_row(
-                console,
-                "Devices per bus",
-                32,
-            );
+            decimal_row(console, "Devices per bus", 32);
         },
     )
 }
 
-fn boolean_row(
-    console: &mut Console,
-    name: &str,
-    value: bool,
-) {
+fn boolean_row(console: &mut Console, name: &str, value: bool) {
     console.write_str(name);
     console.write_str(": ");
 
-    console.write_line(
-        if value { "YES" } else { "NO" }
-    );
+    console.write_line(if value { "YES" } else { "NO" });
 }
 
-fn interrupt_flags(
-    console: &mut Console,
-    flags: u16,
-) {
+fn interrupt_flags(console: &mut Console, flags: u16) {
     register_row(console, "Flags", flags as u64);
 
     console.write_str("Polarity: ");
@@ -768,62 +551,24 @@ fn interrupt_flags(
     console.write_line(trigger_name(flags));
 }
 
-fn processor_apic_row(
-    console: &mut Console,
-    uid: u32,
-    apic_id: u32,
-    flags: u32,
-) {
-    decimal_row(
-        console,
-        "ACPI processor UID",
-        uid as u64,
-    );
+fn processor_apic_row(console: &mut Console, uid: u32, apic_id: u32, flags: u32) {
+    decimal_row(console, "ACPI processor UID", uid as u64);
 
-    register_row(
-        console,
-        "APIC ID",
-        apic_id as u64,
-    );
+    register_row(console, "APIC ID", apic_id as u64);
 
-    register_row(
-        console,
-        "Processor flags",
-        flags as u64,
-    );
+    register_row(console, "Processor flags", flags as u64);
 
-    boolean_row(
-        console,
-        "Enabled",
-        flags & 1 != 0,
-    );
+    boolean_row(console, "Enabled", flags & 1 != 0);
 
-    boolean_row(
-        console,
-        "Online-capable bit",
-        flags & 2 != 0,
-    );
+    boolean_row(console, "Online-capable bit", flags & 2 != 0);
 }
 
-fn render_madt_record(
-    console: &mut Console,
-    record: &MadtRecord<'_>,
-) {
-    console.write_line(
-        crate::madt::record_name(record.kind)
-    );
+fn render_madt_record(console: &mut Console, record: &MadtRecord<'_>) {
+    console.write_line(crate::madt::record_name(record.kind));
 
-    decimal_row(
-        console,
-        "Record type",
-        record.kind as u64,
-    );
+    decimal_row(console, "Record type", record.kind as u64);
 
-    decimal_row(
-        console,
-        "Length",
-        record.bytes.len() as u64,
-    );
+    decimal_row(console, "Length", record.bytes.len() as u64);
 
     console.write_line("");
 
@@ -838,17 +583,9 @@ fn render_madt_record(
         }
 
         1 => {
-            decimal_row(
-                console,
-                "I/O APIC ID",
-                record.byte(2).unwrap() as u64,
-            );
+            decimal_row(console, "I/O APIC ID", record.byte(2).unwrap() as u64);
 
-            register_row(
-                console,
-                "Physical address",
-                record.dword(4).unwrap() as u64,
-            );
+            register_row(console, "Physical address", record.dword(4).unwrap() as u64);
 
             decimal_row(
                 console,
@@ -858,17 +595,9 @@ fn render_madt_record(
         }
 
         2 => {
-            decimal_row(
-                console,
-                "Bus",
-                record.byte(2).unwrap() as u64,
-            );
+            decimal_row(console, "Bus", record.byte(2).unwrap() as u64);
 
-            decimal_row(
-                console,
-                "Source IRQ",
-                record.byte(3).unwrap() as u64,
-            );
+            decimal_row(console, "Source IRQ", record.byte(3).unwrap() as u64);
 
             decimal_row(
                 console,
@@ -876,10 +605,7 @@ fn render_madt_record(
                 record.dword(4).unwrap() as u64,
             );
 
-            interrupt_flags(
-                console,
-                record.word(8).unwrap(),
-            );
+            interrupt_flags(console, record.word(8).unwrap());
         }
 
         3 => {
@@ -889,37 +615,21 @@ fn render_madt_record(
                 record.dword(4).unwrap() as u64,
             );
 
-            interrupt_flags(
-                console,
-                record.word(2).unwrap(),
-            );
+            interrupt_flags(console, record.word(2).unwrap());
         }
 
         4 => {
             let uid = record.byte(2).unwrap();
 
             if uid == 0xFF {
-                console.write_line(
-                    "Processor: All processors"
-                );
+                console.write_line("Processor: All processors");
             } else {
-                decimal_row(
-                    console,
-                    "ACPI processor UID",
-                    uid as u64,
-                );
+                decimal_row(console, "ACPI processor UID", uid as u64);
             }
 
-            decimal_row(
-                console,
-                "LINT input",
-                record.byte(5).unwrap() as u64,
-            );
+            decimal_row(console, "LINT input", record.byte(5).unwrap() as u64);
 
-            interrupt_flags(
-                console,
-                record.word(3).unwrap(),
-            );
+            interrupt_flags(console, record.word(3).unwrap());
         }
 
         5 => {
@@ -943,33 +653,18 @@ fn render_madt_record(
             let uid = record.dword(4).unwrap();
 
             if uid == u32::MAX {
-                console.write_line(
-                    "Processor: All processors"
-                );
+                console.write_line("Processor: All processors");
             } else {
-                decimal_row(
-                    console,
-                    "ACPI processor UID",
-                    uid as u64,
-                );
+                decimal_row(console, "ACPI processor UID", uid as u64);
             }
 
-            decimal_row(
-                console,
-                "LINT input",
-                record.byte(8).unwrap() as u64,
-            );
+            decimal_row(console, "LINT input", record.byte(8).unwrap() as u64);
 
-            interrupt_flags(
-                console,
-                record.word(2).unwrap(),
-            );
+            interrupt_flags(console, record.word(2).unwrap());
         }
 
         _ => {
-            console.write_line(
-                "Decoder not implemented."
-            );
+            console.write_line("Decoder not implemented.");
         }
     }
 }
@@ -980,22 +675,15 @@ fn madt_information(
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe {
-        FirmwareInfo::capture(system_table)
-    }.ok_or(EFI_LOAD_ERROR)?;
+    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
 
-    let memory =
-        MemorySnapshot::capture(boot_services)?;
+    let memory = MemorySnapshot::capture(boot_services)?;
 
     let table = unsafe {
-        AcpiRoot::discover(&firmware, &memory)
-            .and_then(|acpi| {
-                acpi.find_table(&memory, b"APIC")
-            })
+        AcpiRoot::discover(&firmware, &memory).and_then(|acpi| acpi.find_table(&memory, b"APIC"))
     };
 
-    let madt = table.as_ref()
-        .and_then(Madt::parse);
+    let madt = table.as_ref().and_then(Madt::parse);
 
     let Some(madt) = madt else {
         return page_viewer(
@@ -1005,9 +693,7 @@ fn madt_information(
             "=== MADT INFORMATION ===",
             1,
             |console, _| {
-                console.write_line(
-                    "MADT unavailable or malformed."
-                );
+                console.write_line("MADT unavailable or malformed.");
             },
         );
     };
@@ -1020,49 +706,21 @@ fn madt_information(
         madt.record_count + 1,
         |console, page| {
             if page == 0 {
-                register_row(
-                    console,
-                    "Table address",
-                    madt.address,
-                );
+                register_row(console, "Table address", madt.address);
 
-                decimal_row(
-                    console,
-                    "Revision",
-                    madt.revision as u64,
-                );
+                decimal_row(console, "Revision", madt.revision as u64);
 
-                register_row(
-                    console,
-                    "Local APIC address",
-                    madt.local_apic_address,
-                );
+                register_row(console, "Local APIC address", madt.local_apic_address);
 
-                register_row(
-                    console,
-                    "MADT flags",
-                    madt.flags as u64,
-                );
+                register_row(console, "MADT flags", madt.flags as u64);
 
-                boolean_row(
-                    console,
-                    "Legacy PIC present",
-                    madt.legacy_pic_present(),
-                );
+                boolean_row(console, "Legacy PIC present", madt.legacy_pic_present());
 
                 console.write_line("");
 
-                decimal_row(
-                    console,
-                    "Total records",
-                    madt.record_count as u64,
-                );
+                decimal_row(console, "Total records", madt.record_count as u64);
 
-                decimal_row(
-                    console,
-                    "Processor records",
-                    madt.processor_count as u64,
-                );
+                decimal_row(console, "Processor records", madt.processor_count as u64);
 
                 decimal_row(
                     console,
@@ -1070,11 +728,7 @@ fn madt_information(
                     madt.enabled_processor_count as u64,
                 );
 
-                decimal_row(
-                    console,
-                    "I/O APICs",
-                    madt.io_apic_count as u64,
-                );
+                decimal_row(console, "I/O APICs", madt.io_apic_count as u64);
 
                 decimal_row(
                     console,
@@ -1096,77 +750,42 @@ fn madt_information(
     )
 }
 
-fn acpi_text_row(
-    console: &mut Console,
-    name: &str,
-    bytes: &[u8],
-) {
-    smbios_string_row(
-        console,
-        name,
-        core::str::from_utf8(bytes).ok(),
-    );
+fn acpi_text_row(console: &mut Console, name: &str, bytes: &[u8]) {
+    smbios_string_row(console, name, core::str::from_utf8(bytes).ok());
 }
 
-fn render_acpi_table(
-    console: &mut Console,
-    table: &AcpiTable<'_>,
-) {
+fn render_acpi_table(console: &mut Console, table: &AcpiTable<'_>) {
     use crate::acpi_diagnostics::table_name;
 
-    console.write_line(
-        table_name(&table.signature)
-    );
+    console.write_line(table_name(&table.signature));
 
-    acpi_text_row(
-        console, "Signature", &table.signature,
-    );
+    acpi_text_row(console, "Signature", &table.signature);
 
-    register_row(
-        console, "Address", table.address,
-    );
+    register_row(console, "Address", table.address);
 
-    decimal_row(
-        console, "Length (bytes)", table.length as u64,
-    );
+    decimal_row(console, "Length (bytes)", table.length as u64);
 
-    decimal_row(
-        console, "Revision", table.revision as u64,
-    );
+    decimal_row(console, "Revision", table.revision as u64);
 
     console.write_str("Checksum: ");
 
-    console.write_line(
-        if table.checksum_valid {
-            "VALID"
-        } else {
-            "INVALID"
-        }
-    );
+    console.write_line(if table.checksum_valid {
+        "VALID"
+    } else {
+        "INVALID"
+    });
 
     console.write_line("");
 
-    acpi_text_row(
-        console, "OEM ID", &table.oem_id,
-    );
+    acpi_text_row(console, "OEM ID", &table.oem_id);
 
-    acpi_text_row(
-        console, "OEM table ID", &table.oem_table_id,
-    );
+    acpi_text_row(console, "OEM table ID", &table.oem_table_id);
 
-    register_row(
-        console, "OEM revision", table.oem_revision as u64,
-    );
+    register_row(console, "OEM revision", table.oem_revision as u64);
 
-    acpi_text_row(
-        console, "Creator ID", &table.creator_id,
-    );
+    acpi_text_row(console, "Creator ID", &table.creator_id);
 
-    register_row(
-        console,
-        "Creator revision",
-        table.creator_revision as u64,
-    );
+    register_row(console, "Creator revision", table.creator_revision as u64);
 
     if &table.signature == b"FACP" {
         console.write_line("");
@@ -1187,16 +806,11 @@ fn acpi_information(
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe {
-        FirmwareInfo::capture(system_table)
-    }.ok_or(EFI_LOAD_ERROR)?;
+    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
 
-    let memory =
-        MemorySnapshot::capture(boot_services)?;
+    let memory = MemorySnapshot::capture(boot_services)?;
 
-    let acpi = unsafe {
-        AcpiRoot::discover(&firmware, &memory)
-    };
+    let acpi = unsafe { AcpiRoot::discover(&firmware, &memory) };
 
     let Some(acpi) = acpi else {
         return page_viewer(
@@ -1206,20 +820,15 @@ fn acpi_information(
             "=== ACPI INFORMATION ===",
             1,
             |console, _| {
-                console.write_line(
-                    "No readable, valid ACPI root found."
-                );
+                console.write_line("No readable, valid ACPI root found.");
             },
         );
     };
 
-    let dsdt_address = unsafe {
-        acpi.find_table(&memory, b"FACP")
-    }.and_then(|fadt| fadt.dsdt_address());
+    let dsdt_address =
+        unsafe { acpi.find_table(&memory, b"FACP") }.and_then(|fadt| fadt.dsdt_address());
 
-    let page_count = 2
-        + acpi.entry_count
-        + usize::from(dsdt_address.is_some());
+    let page_count = 2 + acpi.entry_count + usize::from(dsdt_address.is_some());
 
     page_viewer(
         console,
@@ -1229,46 +838,22 @@ fn acpi_information(
         page_count,
         |console, page| {
             if page == 0 {
-                register_row(
-                    console, "RSDP address", acpi.rsdp.address,
-                );
+                register_row(console, "RSDP address", acpi.rsdp.address);
 
-                decimal_row(
-                    console,
-                    "RSDP revision",
-                    acpi.rsdp.revision as u64,
-                );
+                decimal_row(console, "RSDP revision", acpi.rsdp.revision as u64);
 
-                decimal_row(
-                    console,
-                    "RSDP length",
-                    acpi.rsdp.length as u64,
-                );
+                decimal_row(console, "RSDP length", acpi.rsdp.length as u64);
 
-                acpi_text_row(
-                    console, "OEM ID", &acpi.rsdp.oem_id,
-                );
+                acpi_text_row(console, "OEM ID", &acpi.rsdp.oem_id);
 
                 console.write_line("RSDP checksum: VALID");
                 console.write_line("");
 
-                register_row(
-                    console,
-                    "RSDT address",
-                    acpi.rsdp.rsdt_address,
-                );
+                register_row(console, "RSDT address", acpi.rsdp.rsdt_address);
 
-                register_row(
-                    console,
-                    "XSDT address",
-                    acpi.rsdp.xsdt_address,
-                );
+                register_row(console, "XSDT address", acpi.rsdp.xsdt_address);
 
-                acpi_text_row(
-                    console,
-                    "Selected root",
-                    &acpi.root.signature,
-                );
+                acpi_text_row(console, "Selected root", &acpi.root.signature);
 
                 decimal_row(
                     console,
@@ -1276,11 +861,7 @@ fn acpi_information(
                     acpi.reported_entry_count as u64,
                 );
 
-                decimal_row(
-                    console,
-                    "Browsable root entries",
-                    acpi.entry_count as u64,
-                );
+                decimal_row(console, "Browsable root entries", acpi.entry_count as u64);
 
                 return;
             }
@@ -1293,24 +874,16 @@ fn acpi_information(
             let index = page - 2;
 
             if index < acpi.entry_count {
-                match unsafe {
-                    acpi.table(&memory, index)
-                } {
+                match unsafe { acpi.table(&memory, index) } {
                     Some(table) => {
                         render_acpi_table(console, &table);
                     }
 
                     None => {
-                        console.write_line(
-                            "Table unavailable or malformed."
-                        );
+                        console.write_line("Table unavailable or malformed.");
 
-                        if let Some(address) =
-                            acpi.entry_address(index)
-                        {
-                            register_row(
-                                console, "Address", address,
-                            );
+                        if let Some(address) = acpi.entry_address(index) {
+                            register_row(console, "Address", address);
                         }
                     }
                 }
@@ -1319,23 +892,15 @@ fn acpi_information(
             }
 
             if let Some(address) = dsdt_address {
-                match unsafe {
-                    AcpiTable::read(&memory, address)
-                } {
-                    Some(table)
-                        if &table.signature == b"DSDT" =>
-                    {
+                match unsafe { AcpiTable::read(&memory, address) } {
+                    Some(table) if &table.signature == b"DSDT" => {
                         render_acpi_table(console, &table);
                     }
 
                     _ => {
-                        console.write_line(
-                            "DSDT unavailable or malformed."
-                        );
+                        console.write_line("DSDT unavailable or malformed.");
 
-                        register_row(
-                            console, "Address", address,
-                        );
+                        register_row(console, "Address", address);
                     }
                 }
             }
@@ -1343,11 +908,7 @@ fn acpi_information(
     )
 }
 
-fn smbios_string_row(
-    console: &mut Console,
-    name: &str,
-    value: Option<&str>,
-) {
+fn smbios_string_row(console: &mut Console, name: &str, value: Option<&str>) {
     console.write_str(name);
     console.write_str(": ");
 
@@ -1360,20 +921,16 @@ fn smbios_string_row(
     let mut length = 0;
 
     for byte in value.bytes().take(buffer.len()) {
-        buffer[length] =
-            if (0x20..=0x7E).contains(&byte) {
-                byte
-            } else {
-                b'?'
-            };
+        buffer[length] = if (0x20..=0x7E).contains(&byte) {
+            byte
+        } else {
+            b'?'
+        };
 
         length += 1;
     }
 
-    console.write_str(
-        core::str::from_utf8(&buffer[..length])
-            .unwrap_or("")
-    );
+    console.write_str(core::str::from_utf8(&buffer[..length]).unwrap_or(""));
 
     if value.len() > length {
         console.write_str("...");
@@ -1382,11 +939,7 @@ fn smbios_string_row(
     console.write_line("");
 }
 
-fn smbios_number_row(
-    console: &mut Console,
-    name: &str,
-    value: Option<u64>,
-) {
+fn smbios_number_row(console: &mut Console, name: &str, value: Option<u64>) {
     match value {
         Some(value) => {
             decimal_row(console, name, value);
@@ -1399,177 +952,105 @@ fn smbios_number_row(
     }
 }
 
-fn render_smbios_record(
-    console: &mut Console,
-    record: &SmbiosRecord<'_>,
-) {
+fn render_smbios_record(console: &mut Console, record: &SmbiosRecord<'_>) {
     console.write_line(record_name(record.kind));
 
-    decimal_row(
-        console,
-        "Structure type",
-        record.kind as u64,
-    );
+    decimal_row(console, "Structure type", record.kind as u64);
 
-    register_row(
-        console,
-        "Handle",
-        record.handle as u64,
-    );
+    register_row(console, "Handle", record.handle as u64);
 
-    decimal_row(
-        console,
-        "Formatted length",
-        record.formatted.len() as u64,
-    );
+    decimal_row(console, "Formatted length", record.formatted.len() as u64);
 
     console.write_line("");
 
     match record.kind {
         0 => {
-            smbios_string_row(
-                console, "Vendor", record.string(4),
-            );
+            smbios_string_row(console, "Vendor", record.string(4));
 
-            smbios_string_row(
-                console, "Version", record.string(5),
-            );
+            smbios_string_row(console, "Version", record.string(5));
 
-            smbios_string_row(
-                console, "Release date", record.string(8),
-            );
+            smbios_string_row(console, "Release date", record.string(8));
         }
 
         1 => {
-            smbios_string_row(
-                console, "Manufacturer", record.string(4),
-            );
+            smbios_string_row(console, "Manufacturer", record.string(4));
 
-            smbios_string_row(
-                console, "Product", record.string(5),
-            );
+            smbios_string_row(console, "Product", record.string(5));
 
-            smbios_string_row(
-                console, "Version", record.string(6),
-            );
+            smbios_string_row(console, "Version", record.string(6));
 
-            smbios_string_row(
-                console, "SKU", record.string(0x19),
-            );
+            smbios_string_row(console, "SKU", record.string(0x19));
 
-            smbios_string_row(
-                console, "Family", record.string(0x1A),
-            );
+            smbios_string_row(console, "Family", record.string(0x1A));
         }
 
         2 => {
-            smbios_string_row(
-                console, "Manufacturer", record.string(4),
-            );
+            smbios_string_row(console, "Manufacturer", record.string(4));
 
-            smbios_string_row(
-                console, "Product", record.string(5),
-            );
+            smbios_string_row(console, "Product", record.string(5));
 
-            smbios_string_row(
-                console, "Version", record.string(6),
-            );
+            smbios_string_row(console, "Version", record.string(6));
 
-            smbios_string_row(
-                console, "Location", record.string(0x0A),
-            );
+            smbios_string_row(console, "Location", record.string(0x0A));
         }
 
         3 => {
-            smbios_string_row(
-                console, "Manufacturer", record.string(4),
-            );
+            smbios_string_row(console, "Manufacturer", record.string(4));
 
             smbios_number_row(
                 console,
                 "Chassis type",
-                record.byte(5)
-                    .map(|v| (v & 0x7F) as u64),
+                record.byte(5).map(|v| (v & 0x7F) as u64),
             );
 
-            smbios_string_row(
-                console, "Version", record.string(6),
-            );
+            smbios_string_row(console, "Version", record.string(6));
         }
 
         4 => {
-            smbios_string_row(
-                console, "Socket", record.string(4),
-            );
+            smbios_string_row(console, "Socket", record.string(4));
 
-            smbios_string_row(
-                console, "Manufacturer", record.string(7),
-            );
+            smbios_string_row(console, "Manufacturer", record.string(7));
 
-            smbios_string_row(
-                console, "Processor", record.string(0x10),
-            );
+            smbios_string_row(console, "Processor", record.string(0x10));
 
             smbios_number_row(
                 console,
                 "Max speed (MHz)",
-                record.word(0x14)
-                    .filter(|&v| v != 0)
-                    .map(u64::from),
+                record.word(0x14).filter(|&v| v != 0).map(u64::from),
             );
 
             smbios_number_row(
                 console,
                 "Current speed (MHz)",
-                record.word(0x16)
-                    .filter(|&v| v != 0)
-                    .map(u64::from),
+                record.word(0x16).filter(|&v| v != 0).map(u64::from),
             );
         }
 
         17 => {
-            smbios_string_row(
-                console, "Device", record.string(0x10),
-            );
+            smbios_string_row(console, "Device", record.string(0x10));
 
-            smbios_string_row(
-                console, "Bank", record.string(0x11),
-            );
+            smbios_string_row(console, "Bank", record.string(0x11));
 
-            smbios_string_row(
-                console, "Manufacturer", record.string(0x17),
-            );
+            smbios_string_row(console, "Manufacturer", record.string(0x17));
 
-            smbios_string_row(
-                console, "Part number", record.string(0x1A),
-            );
+            smbios_string_row(console, "Part number", record.string(0x1A));
 
             console.write_str("Memory type: ");
 
-            console.write_line(
-                memory_kind_name(
-                    record.byte(0x12).unwrap_or(0)
-                )
-            );
+            console.write_line(memory_kind_name(record.byte(0x12).unwrap_or(0)));
 
-            smbios_number_row(
-                console,
-                "Capacity (KiB)",
-                record.memory_size_kib(),
-            );
+            smbios_number_row(console, "Capacity (KiB)", record.memory_size_kib());
 
             smbios_number_row(
                 console,
                 "Speed (MT/s)",
-                record.memory_speed(false)
-                    .map(u64::from),
+                record.memory_speed(false).map(u64::from),
             );
 
             smbios_number_row(
                 console,
                 "Configured speed (MT/s)",
-                record.memory_speed(true)
-                    .map(u64::from),
+                record.memory_speed(true).map(u64::from),
             );
         }
 
@@ -1589,16 +1070,11 @@ fn smbios_information(
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe {
-        FirmwareInfo::capture(system_table)
-    }.ok_or(EFI_LOAD_ERROR)?;
+    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
 
-    let memory =
-        MemorySnapshot::capture(boot_services)?;
+    let memory = MemorySnapshot::capture(boot_services)?;
 
-    let smbios = unsafe {
-        Smbios::discover(&firmware, &memory)
-    };
+    let smbios = unsafe { Smbios::discover(&firmware, &memory) };
 
     let Some(smbios) = smbios else {
         return page_viewer(
@@ -1608,9 +1084,7 @@ fn smbios_information(
             "=== SMBIOS ===",
             1,
             |console, _| {
-                console.write_line(
-                    "No supported, valid SMBIOS table found."
-                );
+                console.write_line("No supported, valid SMBIOS table found.");
             },
         );
     };
@@ -1631,37 +1105,19 @@ fn smbios_information(
 
                 console.write_str("Entry point: ");
 
-                console.write_line(
-                    if smbios.entry_point_64 {
-                        "64-bit"
-                    } else {
-                        "32-bit"
-                    }
-                );
+                console.write_line(if smbios.entry_point_64 {
+                    "64-bit"
+                } else {
+                    "32-bit"
+                });
 
-                register_row(
-                    console,
-                    "Structure table",
-                    smbios.address,
-                );
+                register_row(console, "Structure table", smbios.address);
 
-                decimal_row(
-                    console,
-                    "Reported size",
-                    smbios.reported_size as u64,
-                );
+                decimal_row(console, "Reported size", smbios.reported_size as u64);
 
-                decimal_row(
-                    console,
-                    "Used bytes",
-                    smbios.used_size() as u64,
-                );
+                decimal_row(console, "Used bytes", smbios.used_size() as u64);
 
-                decimal_row(
-                    console,
-                    "Structures",
-                    smbios.structure_count as u64,
-                );
+                decimal_row(console, "Structures", smbios.structure_count as u64);
 
                 console.write_line("");
                 console.write_line("Entry point checksum: VALID");
@@ -2266,11 +1722,7 @@ fn decimal_row(console: &mut Console, name: &str, value: u64) {
     console.write_line("");
 }
 
-fn memory_size_row(
-    console: &mut Console,
-    name: &str,
-    pages: u64,
-) {
+fn memory_size_row(console: &mut Console, name: &str, pages: u64) {
     console.write_str(name);
     console.write_str(": ");
 
@@ -2294,15 +1746,12 @@ fn memory_information(
     keyboard: &Keyboard,
     boot_services: &BootServices,
 ) -> Result<(), EfiStatus> {
-    let snapshot =
-        MemorySnapshot::capture(boot_services)?;
+    let snapshot = MemorySnapshot::capture(boot_services)?;
 
     const REGIONS_PER_PAGE: usize = 2;
     const SUMMARY_PAGES: usize = 3;
 
-    let page_count = SUMMARY_PAGES
-        + snapshot.descriptor_count()
-            .div_ceil(REGIONS_PER_PAGE);
+    let page_count = SUMMARY_PAGES + snapshot.descriptor_count().div_ceil(REGIONS_PER_PAGE);
 
     page_viewer(
         console,
@@ -2312,11 +1761,7 @@ fn memory_information(
         page_count,
         |console, page| {
             if page == 0 {
-                decimal_row(
-                    console,
-                    "Descriptors",
-                    snapshot.descriptor_count() as u64,
-                );
+                decimal_row(console, "Descriptors", snapshot.descriptor_count() as u64);
 
                 decimal_row(
                     console,
@@ -2330,43 +1775,19 @@ fn memory_information(
                     snapshot.descriptor_version() as u64,
                 );
 
-                decimal_row(
-                    console,
-                    "Map size (bytes)",
-                    snapshot.map_size() as u64,
-                );
+                decimal_row(console, "Map size (bytes)", snapshot.map_size() as u64);
 
-                register_row(
-                    console,
-                    "Snapshot map key",
-                    snapshot.map_key() as u64,
-                );
+                register_row(console, "Snapshot map key", snapshot.map_key() as u64);
 
                 console.write_line("");
 
-                memory_size_row(
-                    console,
-                    "Total described space",
-                    snapshot.total_pages,
-                );
+                memory_size_row(console, "Total described space", snapshot.total_pages);
 
-                memory_size_row(
-                    console,
-                    "Conventional memory",
-                    snapshot.type_pages[7],
-                );
+                memory_size_row(console, "Conventional memory", snapshot.type_pages[7]);
 
-                memory_size_row(
-                    console,
-                    "Boot services code",
-                    snapshot.type_pages[3],
-                );
+                memory_size_row(console, "Boot services code", snapshot.type_pages[3]);
 
-                memory_size_row(
-                    console,
-                    "Boot services data",
-                    snapshot.type_pages[4],
-                );
+                memory_size_row(console, "Boot services data", snapshot.type_pages[4]);
 
                 register_row(
                     console,
@@ -2375,24 +1796,19 @@ fn memory_information(
                 );
 
                 console.write_line("");
-                console.write_line(
-                    "Totals include non-RAM regions."
-                );
+                console.write_line("Totals include non-RAM regions.");
 
                 return;
             }
 
             if page < SUMMARY_PAGES {
-                console.write_line(
-                    "Memory usage by type:"
-                );
+                console.write_line("Memory usage by type:");
 
                 console.write_line("");
 
                 let start = (page - 1) * 9;
 
-                let end = (start + 9)
-                    .min(MEMORY_TYPE_COUNT + 1);
+                let end = (start + 9).min(MEMORY_TYPE_COUNT + 1);
 
                 for index in start..end {
                     memory_size_row(
@@ -2405,57 +1821,31 @@ fn memory_information(
                 return;
             }
 
-            let start = (page - SUMMARY_PAGES)
-                * REGIONS_PER_PAGE;
+            let start = (page - SUMMARY_PAGES) * REGIONS_PER_PAGE;
 
-            let end = (start + REGIONS_PER_PAGE)
-                .min(snapshot.descriptor_count());
+            let end = (start + REGIONS_PER_PAGE).min(snapshot.descriptor_count());
 
             for index in start..end {
-                if let Some(descriptor) =
-                    snapshot.descriptor(index)
-                {
+                if let Some(descriptor) = snapshot.descriptor(index) {
                     console.write_str("Region ");
                     console.write_usize_dec(index);
                     console.write_str(": ");
 
-                    console.write_line(
-                        memory_type_name(
-                            descriptor.memory_type
-                        )
-                    );
+                    console.write_line(memory_type_name(descriptor.memory_type));
 
-                    decimal_row(
-                        console,
-                        "Type ID",
-                        descriptor.memory_type as u64,
-                    );
+                    decimal_row(console, "Type ID", descriptor.memory_type as u64);
 
-                    register_row(
-                        console,
-                        "Physical start",
-                        descriptor.physical_start,
-                    );
+                    register_row(console, "Physical start", descriptor.physical_start);
 
                     register_row(
                         console,
                         "Physical end (exclusive)",
-                        descriptor.physical_start
-                            + descriptor.number_of_pages
-                                * 4096,
+                        descriptor.physical_start + descriptor.number_of_pages * 4096,
                     );
 
-                    memory_size_row(
-                        console,
-                        "Size",
-                        descriptor.number_of_pages,
-                    );
+                    memory_size_row(console, "Size", descriptor.number_of_pages);
 
-                    register_row(
-                        console,
-                        "Attributes",
-                        descriptor.attribute,
-                    );
+                    register_row(console, "Attributes", descriptor.attribute);
 
                     console.write_line("");
                 }
@@ -2491,33 +1881,13 @@ fn acpi_menu(
         }
 
         match key.unicode_char {
-            0x31 => acpi_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x31 => acpi_information(console, keyboard, boot_services, system_table)?,
 
-            0x32 => madt_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x32 => madt_information(console, keyboard, boot_services, system_table)?,
 
-            0x33 => mcfg_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x33 => mcfg_information(console, keyboard, boot_services, system_table)?,
 
-            0x34 => fadt_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x34 => fadt_information(console, keyboard, boot_services, system_table)?,
 
             _ => {}
         }
@@ -2533,9 +1903,7 @@ fn processor_menu(
     loop {
         console.clear();
 
-        console.write_line(
-            "=== PROCESSOR DIAGNOSTICS ==="
-        );
+        console.write_line("=== PROCESSOR DIAGNOSTICS ===");
 
         console.write_line("");
 
@@ -2556,9 +1924,7 @@ fn processor_menu(
         }
 
         match key.unicode_char {
-            0x31 => cpu_identity(
-                console, keyboard, boot_services, cpu,
-            )?,
+            0x31 => cpu_identity(console, keyboard, boot_services, cpu)?,
 
             0x32 => {
                 let features = cpu.feature_rows();
@@ -2572,21 +1938,13 @@ fn processor_menu(
                 )?;
             }
 
-            0x33 => cpu_registers(
-                console, keyboard, boot_services, cpu,
-            )?,
+            0x33 => cpu_registers(console, keyboard, boot_services, cpu)?,
 
-            0x34 => virtualisation(
-                console, keyboard, boot_services, cpu,
-            )?,
+            0x34 => virtualisation(console, keyboard, boot_services, cpu)?,
 
-            0x35 => cpu_topology(
-                console, keyboard, boot_services, cpu,
-            )?,
+            0x35 => cpu_topology(console, keyboard, boot_services, cpu)?,
 
-            0x36 => cpu_caches(
-                console, keyboard, boot_services, cpu,
-            )?,
+            0x36 => cpu_caches(console, keyboard, boot_services, cpu)?,
 
             _ => {}
         }
@@ -2640,45 +1998,17 @@ pub fn run(
                 return Ok(MenuAction::Boot);
             }
 
-            0x32 => processor_menu(
-                console,
-                keyboard,
-                boot_services,
-                cpu,
-            )?,
+            0x32 => processor_menu(console, keyboard, boot_services, cpu)?,
 
-            0x33 => firmware_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x33 => firmware_information(console, keyboard, boot_services, system_table)?,
 
-            0x34 => memory_information(
-                console,
-                keyboard,
-                boot_services,
-            )?,
+            0x34 => memory_information(console, keyboard, boot_services)?,
 
-            0x35 => smbios_information(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x35 => smbios_information(console, keyboard, boot_services, system_table)?,
 
-            0x36 => acpi_menu(
-                console,
-                keyboard,
-                boot_services,
-                system_table,
-            )?,
+            0x36 => acpi_menu(console, keyboard, boot_services, system_table)?,
 
-            0x37 => pci_information(
-                console,
-                keyboard,
-                boot_services,
-            )?,
+            0x37 => pci_information(console, keyboard, boot_services)?,
 
             0x38 => {
                 console.clear();

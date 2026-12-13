@@ -1,39 +1,22 @@
 use crate::boot_info::FramebufferInfo;
-use crate::elf::{
-    ELF_PROGRAM_FLAG_WRITE,
-    ELF_PROGRAM_FLAG_EXECUTE,
-};
-use crate::memory_types::{
-    Pat,
-    Mtrrs,
-    effective_type,
-};
-use crate::uefi::{
-    MemoryMap,
-    EfiMemoryDescriptor,
-    EFI_LOADER_CODE,
-    EFI_BOOT_SERVICES_CODE,
-    EFI_BOOT_SERVICES_DATA,
-    EFI_CONVENTIONAL_MEMORY,
-    EFI_MEMORY_MAPPED_IO_PORT_SPACE,
-    EFI_MEMORY_WB,
-    EFI_MEMORY_WP,
-    EFI_MEMORY_RP,
-    EFI_MEMORY_RO,
-    EFI_MEMORY_RUNTIME,
-};
+use crate::elf::{ELF_PROGRAM_FLAG_EXECUTE, ELF_PROGRAM_FLAG_WRITE};
 use crate::initrd::InitrdImage;
 use crate::loader::LoadedKernel;
+use crate::memory_types::{effective_type, Mtrrs, Pat};
 use crate::uefi::{
     align_down, BootServices, EfiStatus, EFI_LOADER_DATA, EFI_LOAD_ERROR, EFI_PAGE_SIZE,
+};
+use crate::uefi::{
+    EfiMemoryDescriptor, MemoryMap, EFI_BOOT_SERVICES_CODE, EFI_BOOT_SERVICES_DATA,
+    EFI_CONVENTIONAL_MEMORY, EFI_LOADER_CODE, EFI_MEMORY_MAPPED_IO_PORT_SPACE, EFI_MEMORY_RO,
+    EFI_MEMORY_RP, EFI_MEMORY_RUNTIME, EFI_MEMORY_WB, EFI_MEMORY_WP,
 };
 
 use crate::boot_info::{DIRECT_MAP_OFFSET, FRAMEBUFFER_VIRTUAL_BASE};
 use crate::handoff_data::HandoffData;
 use crate::stack::KernelStack;
 
-const DIRECT_MAP_SIZE: u64 =
-    64 * 1024 * 1024 * 1024 * 1024;
+const DIRECT_MAP_SIZE: u64 = 64 * 1024 * 1024 * 1024 * 1024;
 
 const ENTRY_COUNT: usize = 512;
 
@@ -101,8 +84,7 @@ unsafe fn walk_table(
             continue;
         }
 
-        let virtual_address =
-            virtual_prefix | ((index as u64) << shift);
+        let virtual_address = virtual_prefix | ((index as u64) << shift);
 
         let mut flags = inherited_flags;
 
@@ -118,8 +100,7 @@ unsafe fn walk_table(
             flags &= !MAPPING_USER;
         }
 
-        let huge = level > 1
-            && entry & ENTRY_HUGE_PAGE != 0;
+        let huge = level > 1 && entry & ENTRY_HUGE_PAGE != 0;
 
         if level == 4 && huge {
             return Err(EFI_LOAD_ERROR);
@@ -128,19 +109,12 @@ unsafe fn walk_table(
         if level == 1 || huge {
             let length = 1u64 << shift;
 
-            let physical_address =
-                (entry & ADDRESS_MASK) & !(length - 1);
+            let physical_address = (entry & ADDRESS_MASK) & !(length - 1);
 
-            let pat_bit = if level == 1 {
-                7
-            } else {
-                12
-            };
+            let pat_bit = if level == 1 { 7 } else { 12 };
 
             let pat_index =
-                (((entry >> pat_bit) & 1) << 2)
-                | (((entry >> 4) & 1) << 1)
-                | ((entry >> 3) & 1);
+                (((entry >> pat_bit) & 1) << 2) | (((entry >> 4) & 1) << 1) | ((entry >> 3) & 1);
 
             visit(MappingRange {
                 physical_start: physical_address,
@@ -149,22 +123,14 @@ unsafe fn walk_table(
                 flags,
                 pat_index: pat_index as u32,
             })?;
-
         } else {
-            let next_table =
-                (entry & ADDRESS_MASK) as *const PageTable;
+            let next_table = (entry & ADDRESS_MASK) as *const PageTable;
 
             if next_table.is_null() {
                 return Err(EFI_LOAD_ERROR);
             }
 
-            walk_table(
-                next_table,
-                level - 1,
-                virtual_address,
-                flags,
-                visit,
-            )?;
+            walk_table(next_table, level - 1, virtual_address, flags, visit)?;
         }
     }
 
@@ -174,13 +140,9 @@ unsafe fn walk_table(
 unsafe fn visit_table_pages(
     table: *const PageTable,
     level: u64,
-    visitor: &mut impl FnMut(u64)
-        -> Result<(), EfiStatus>,
+    visitor: &mut impl FnMut(u64) -> Result<(), EfiStatus>,
 ) -> Result<(), EfiStatus> {
-    if table.is_null()
-        || table as u64 & 0xFFF != 0
-        || !(1..=4).contains(&level)
-    {
+    if table.is_null() || table as u64 & 0xFFF != 0 || !(1..=4).contains(&level) {
         return Err(EFI_LOAD_ERROR);
     }
 
@@ -204,22 +166,15 @@ unsafe fn visit_table_pages(
             continue;
         }
 
-        let child =
-            (entry & ADDRESS_MASK) as *const PageTable;
+        let child = (entry & ADDRESS_MASK) as *const PageTable;
 
-        visit_table_pages(
-            child,
-            level - 1,
-            visitor,
-        )?;
+        visit_table_pages(child, level - 1, visitor)?;
     }
 
     Ok(())
 }
 
-fn is_direct_map_candidate(
-    descriptor: &EfiMemoryDescriptor,
-) -> bool {
+fn is_direct_map_candidate(descriptor: &EfiMemoryDescriptor) -> bool {
     let ram_type = matches!(
         descriptor.memory_type,
         EFI_LOADER_CODE
@@ -229,24 +184,15 @@ fn is_direct_map_candidate(
             | EFI_CONVENTIONAL_MEMORY
     );
 
-    let excluded_attributes =
-        EFI_MEMORY_RUNTIME
-        | EFI_MEMORY_RP
-        | EFI_MEMORY_RO
-        | EFI_MEMORY_WP;
+    let excluded_attributes = EFI_MEMORY_RUNTIME | EFI_MEMORY_RP | EFI_MEMORY_RO | EFI_MEMORY_WP;
 
     ram_type
         && descriptor.attribute & EFI_MEMORY_WB != 0
         && descriptor.attribute & excluded_attributes == 0
 }
 
-fn descriptor_end(
-    descriptor: &EfiMemoryDescriptor,
-    physical_limit: u64,
-) -> Result<u64, EfiStatus> {
-    if descriptor.physical_start
-        & (PAGE_SIZE_4K - 1) != 0
-    {
+fn descriptor_end(descriptor: &EfiMemoryDescriptor, physical_limit: u64) -> Result<u64, EfiStatus> {
+    if descriptor.physical_start & (PAGE_SIZE_4K - 1) != 0 {
         return Err(EFI_LOAD_ERROR);
     }
 
@@ -254,11 +200,13 @@ fn descriptor_end(
         return Err(EFI_LOAD_ERROR);
     }
 
-    let length = descriptor.number_of_pages
+    let length = descriptor
+        .number_of_pages
         .checked_mul(PAGE_SIZE_4K)
         .ok_or(EFI_LOAD_ERROR)?;
 
-    let end = descriptor.physical_start
+    let end = descriptor
+        .physical_start
         .checked_add(length)
         .ok_or(EFI_LOAD_ERROR)?;
 
@@ -273,10 +221,8 @@ impl MappingRange {
     fn can_merge(&self, next: &Self) -> bool {
         self.flags == next.flags
             && self.pat_index == next.pat_index
-            && self.physical_start.checked_add(self.length)
-                == Some(next.physical_start)
-            && self.virtual_start.checked_add(self.length)
-                == Some(next.virtual_start)
+            && self.physical_start.checked_add(self.length) == Some(next.physical_start)
+            && self.virtual_start.checked_add(self.length) == Some(next.virtual_start)
             && self.length.checked_add(next.length).is_some()
     }
 }
@@ -287,17 +233,13 @@ unsafe fn split_2mib_page(
 ) -> Result<*mut PageTable, EfiStatus> {
     let old = *entry;
 
-    if old & ENTRY_PRESENT == 0
-        || old & ENTRY_HUGE_PAGE == 0
-    {
+    if old & ENTRY_PRESENT == 0 || old & ENTRY_HUGE_PAGE == 0 {
         return Err(EFI_LOAD_ERROR);
     }
 
-    let physical_base =
-        (old & ADDRESS_MASK) & !(PAGE_SIZE_2M - 1);
+    let physical_base = (old & ADDRESS_MASK) & !(PAGE_SIZE_2M - 1);
 
-    let mut flags =
-        old & !ADDRESS_MASK & !ENTRY_HUGE_PAGE;
+    let mut flags = old & !ADDRESS_MASK & !ENTRY_HUGE_PAGE;
 
     // Translate the large-page PAT bit into
     // its equivalent 4 KiB page-table position.
@@ -308,17 +250,12 @@ unsafe fn split_2mib_page(
     let table = allocate_zeroed_table(boot_services)?;
 
     for index in 0..ENTRY_COUNT {
-        let physical =
-            physical_base + index as u64 * PAGE_SIZE_4K;
+        let physical = physical_base + index as u64 * PAGE_SIZE_4K;
 
-        (*table).entries[index] =
-            physical | flags;
+        (*table).entries[index] = physical | flags;
     }
 
-    *entry = (table as u64 & ADDRESS_MASK)
-        | ENTRY_PRESENT
-        | ENTRY_WRITABLE
-        | (old & ENTRY_USER);
+    *entry = (table as u64 & ADDRESS_MASK) | ENTRY_PRESENT | ENTRY_WRITABLE | (old & ENTRY_USER);
 
     Ok(table)
 }
@@ -333,17 +270,11 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
-
     pub unsafe fn walk_page_tables(
         &self,
-        mut visitor: impl FnMut(u64)
-            -> Result<(), EfiStatus>,
+        mut visitor: impl FnMut(u64) -> Result<(), EfiStatus>,
     ) -> Result<(), EfiStatus> {
-        visit_table_pages(
-            self.pml4,
-            4,
-            &mut visitor,
-        )
+        visit_table_pages(self.pml4, 4, &mut visitor)
     }
 
     pub unsafe fn walk_effective_mappings(
@@ -351,16 +282,13 @@ impl AddressSpace {
         pat: &Pat,
         mtrrs: &Mtrrs,
         physical_bits: u8,
-        mut visitor: impl FnMut(
-            EffectiveMapping
-        ) -> Result<(), EfiStatus>,
+        mut visitor: impl FnMut(EffectiveMapping) -> Result<(), EfiStatus>,
     ) -> Result<(), EfiStatus> {
         self.walk_mappings(|mapping| {
-            let pat_type = pat
-                .memory_type(mapping.pat_index)
-                .ok_or(EFI_LOAD_ERROR)?;
+            let pat_type = pat.memory_type(mapping.pat_index).ok_or(EFI_LOAD_ERROR)?;
 
-            let end = mapping.physical_start
+            let end = mapping
+                .physical_start
                 .checked_add(mapping.length)
                 .ok_or(EFI_LOAD_ERROR)?;
 
@@ -371,10 +299,7 @@ impl AddressSpace {
                     .type_at(physical, physical_bits)
                     .ok_or(EFI_LOAD_ERROR)?;
 
-                let cache_type = effective_type(
-                    pat_type,
-                    mtrr_type,
-                ).ok_or(EFI_LOAD_ERROR)?;
+                let cache_type = effective_type(pat_type, mtrr_type).ok_or(EFI_LOAD_ERROR)?;
 
                 let range_end = end.min(boundary);
 
@@ -382,14 +307,12 @@ impl AddressSpace {
                     return Err(EFI_LOAD_ERROR);
                 }
 
-                let offset =
-                    physical - mapping.physical_start;
+                let offset = physical - mapping.physical_start;
 
                 visitor(EffectiveMapping {
                     physical_start: physical,
 
-                    virtual_start:
-                        mapping.virtual_start + offset,
+                    virtual_start: mapping.virtual_start + offset,
 
                     length: range_end - physical,
 
@@ -404,26 +327,19 @@ impl AddressSpace {
         })
     }
 
-    unsafe fn lookup_mapping(
-        &self,
-        virtual_address: u64,
-    ) -> Option<(u64, u32)> {
+    unsafe fn lookup_mapping(&self, virtual_address: u64) -> Option<(u64, u32)> {
         if !is_canonical_48(virtual_address) {
             return None;
         }
 
         let mut table = self.pml4;
 
-        let mut flags = MAPPING_READ
-            | MAPPING_WRITE
-            | MAPPING_EXECUTE
-            | MAPPING_USER;
+        let mut flags = MAPPING_READ | MAPPING_WRITE | MAPPING_EXECUTE | MAPPING_USER;
 
         for level in (1..=4u64).rev() {
             let shift = 12 + (level - 1) * 9;
 
-            let index =
-                table_index(virtual_address, shift);
+            let index = table_index(virtual_address, shift);
 
             let entry = (*table).entries[index];
 
@@ -443,8 +359,7 @@ impl AddressSpace {
                 flags &= !MAPPING_USER;
             }
 
-            let huge = level > 1
-                && entry & ENTRY_HUGE_PAGE != 0;
+            let huge = level > 1 && entry & ENTRY_HUGE_PAGE != 0;
 
             if level == 4 && huge {
                 return None;
@@ -453,15 +368,12 @@ impl AddressSpace {
             if level == 1 || huge {
                 let mask = (1u64 << shift) - 1;
 
-                let physical =
-                    (entry & ADDRESS_MASK & !mask)
-                    | (virtual_address & mask);
+                let physical = (entry & ADDRESS_MASK & !mask) | (virtual_address & mask);
 
                 return Some((physical, flags));
             }
 
-            table =
-                (entry & ADDRESS_MASK) as *mut PageTable;
+            table = (entry & ADDRESS_MASK) as *mut PageTable;
 
             if table.is_null() {
                 return None;
@@ -481,10 +393,7 @@ impl AddressSpace {
             self.pml4,
             4,
             0,
-            MAPPING_READ
-                | MAPPING_WRITE
-                | MAPPING_EXECUTE
-                | MAPPING_USER,
+            MAPPING_READ | MAPPING_WRITE | MAPPING_EXECUTE | MAPPING_USER,
             &mut |mapping| {
                 if let Some(mut previous) = pending.take() {
                     if previous.can_merge(&mapping) {
@@ -525,8 +434,7 @@ impl AddressSpace {
         initrd: &InitrdImage,
     ) -> Result<(), EfiStatus> {
         for segment in kernel.segments() {
-            let writable =
-                segment.flags & ELF_PROGRAM_FLAG_WRITE != 0;
+            let writable = segment.flags & ELF_PROGRAM_FLAG_WRITE != 0;
 
             self.protect_direct_aliases(
                 boot_services,
@@ -536,12 +444,7 @@ impl AddressSpace {
             )?;
         }
 
-        self.protect_direct_aliases(
-            boot_services,
-            stack.physical_start,
-            stack.size(),
-            true,
-        )?;
+        self.protect_direct_aliases(boot_services, stack.physical_start, stack.size(), true)?;
 
         self.protect_direct_aliases(
             boot_services,
@@ -578,14 +481,9 @@ impl AddressSpace {
             return Ok(());
         }
 
-        let physical_end = physical_start
-            .checked_add(size)
-            .ok_or(EFI_LOAD_ERROR)?;
+        let physical_end = physical_start.checked_add(size).ok_or(EFI_LOAD_ERROR)?;
 
-        let start = align_down(
-            physical_start,
-            PAGE_SIZE_4K,
-        );
+        let start = align_down(physical_start, PAGE_SIZE_4K);
 
         let end = physical_end
             .checked_add(PAGE_SIZE_4K - 1)
@@ -596,23 +494,14 @@ impl AddressSpace {
 
         while physical < end {
             if physical < DIRECT_MAP_SIZE {
-                let virtual_address =
-                    DIRECT_MAP_OFFSET + physical;
+                let virtual_address = DIRECT_MAP_OFFSET + physical;
 
-                if let Some((actual_physical, _)) =
-                    self.lookup_mapping(virtual_address)
-                {
+                if let Some((actual_physical, _)) = self.lookup_mapping(virtual_address) {
                     if actual_physical != physical {
                         return Err(EFI_LOAD_ERROR);
                     }
 
-                    self.restrict_page(
-                        boot_services,
-                        virtual_address,
-                        physical,
-                        writable,
-                        false,
-                    )?;
+                    self.restrict_page(boot_services, virtual_address, physical, writable, false)?;
                 }
             }
 
@@ -622,9 +511,7 @@ impl AddressSpace {
         Ok(())
     }
 
-    pub unsafe fn validate_page_table_access(
-        &self,
-    ) -> Result<u64, EfiStatus> {
+    pub unsafe fn validate_page_table_access(&self) -> Result<u64, EfiStatus> {
         self.validate_table_access(self.pml4, 4)
     }
 
@@ -635,23 +522,15 @@ impl AddressSpace {
     ) -> Result<u64, EfiStatus> {
         let physical = table as u64;
 
-        if physical == 0
-            || physical >= DIRECT_MAP_SIZE
-            || physical & (PAGE_SIZE_4K - 1) != 0
-        {
+        if physical == 0 || physical >= DIRECT_MAP_SIZE || physical & (PAGE_SIZE_4K - 1) != 0 {
             return Err(EFI_LOAD_ERROR);
         }
 
-        let virtual_address =
-            DIRECT_MAP_OFFSET + physical;
+        let virtual_address = DIRECT_MAP_OFFSET + physical;
 
-        let (actual, flags) = self
-            .lookup_mapping(virtual_address)
-            .ok_or(EFI_LOAD_ERROR)?;
+        let (actual, flags) = self.lookup_mapping(virtual_address).ok_or(EFI_LOAD_ERROR)?;
 
-        if actual != physical
-            || flags != (MAPPING_READ | MAPPING_WRITE)
-        {
+        if actual != physical || flags != (MAPPING_READ | MAPPING_WRITE) {
             return Err(EFI_LOAD_ERROR);
         }
 
@@ -676,16 +555,10 @@ impl AddressSpace {
                 continue;
             }
 
-            let child =
-                (entry & ADDRESS_MASK) as *const PageTable;
+            let child = (entry & ADDRESS_MASK) as *const PageTable;
 
             count = count
-                .checked_add(
-                    self.validate_table_access(
-                        child,
-                        level - 1,
-                    )?
-                )
+                .checked_add(self.validate_table_access(child, level - 1)?)
                 .ok_or(EFI_LOAD_ERROR)?;
         }
 
@@ -704,25 +577,19 @@ impl AddressSpace {
 
         let pml4_entry = (*self.pml4).entries[pml4_index];
 
-        if pml4_entry & ENTRY_PRESENT == 0
-            || pml4_entry & ENTRY_HUGE_PAGE != 0
-        {
+        if pml4_entry & ENTRY_PRESENT == 0 || pml4_entry & ENTRY_HUGE_PAGE != 0 {
             return Err(EFI_LOAD_ERROR);
         }
 
-        let pdpt =
-            (pml4_entry & ADDRESS_MASK) as *mut PageTable;
+        let pdpt = (pml4_entry & ADDRESS_MASK) as *mut PageTable;
 
         let pdpt_entry = (*pdpt).entries[pdpt_index];
 
-        if pdpt_entry & ENTRY_PRESENT == 0
-            || pdpt_entry & ENTRY_HUGE_PAGE != 0
-        {
+        if pdpt_entry & ENTRY_PRESENT == 0 || pdpt_entry & ENTRY_HUGE_PAGE != 0 {
             return Err(EFI_LOAD_ERROR);
         }
 
-        let pd =
-            (pdpt_entry & ADDRESS_MASK) as *mut PageTable;
+        let pd = (pdpt_entry & ADDRESS_MASK) as *mut PageTable;
 
         let pd_entry = &mut (*pd).entries[pd_index];
 
@@ -753,10 +620,7 @@ impl AddressSpace {
         writable: bool,
         executable: bool,
     ) -> Result<(), EfiStatus> {
-        let leaf = self.existing_4k_leaf(
-            boot_services,
-            virtual_address,
-        )?;
+        let leaf = self.existing_4k_leaf(boot_services, virtual_address)?;
 
         if *leaf & ADDRESS_MASK != expected_physical {
             return Err(EFI_LOAD_ERROR);
@@ -838,59 +702,44 @@ impl AddressSpace {
         physical_bits: u8,
         framebuffer: &FramebufferInfo,
     ) -> Result<Option<u64>, EfiStatus> {
-        if !memory_map.validate_layout()
-            || !(32..=52).contains(&physical_bits)
-        {
+        if !memory_map.validate_layout() || !(32..=52).contains(&physical_bits) {
             return Err(EFI_LOAD_ERROR);
         }
 
         let physical_limit = 1u64 << physical_bits;
 
-        let map_limit =
-            DIRECT_MAP_SIZE.min(physical_limit);
+        let map_limit = DIRECT_MAP_SIZE.min(physical_limit);
 
         let mut first_large = None;
 
-        let framebuffer_start =
-            align_down(framebuffer.physical_base, PAGE_SIZE_4K);
+        let framebuffer_start = align_down(framebuffer.physical_base, PAGE_SIZE_4K);
 
-        let framebuffer_end = framebuffer.physical_base
+        let framebuffer_end = framebuffer
+            .physical_base
             .checked_add(framebuffer.size as u64)
-            .and_then(|end| {
-                crate::uefi::align_up(end, PAGE_SIZE_4K)
-            })
+            .and_then(|end| crate::uefi::align_up(end, PAGE_SIZE_4K))
             .ok_or(EFI_LOAD_ERROR)?;
 
         // Validate the descriptors before constructing mappings.
         for i in 0..memory_map.descriptor_count() {
-            let descriptor = memory_map.descriptor(i)
-                .ok_or(EFI_LOAD_ERROR)?;
+            let descriptor = memory_map.descriptor(i).ok_or(EFI_LOAD_ERROR)?;
 
-            if descriptor.memory_type
-                == EFI_MEMORY_MAPPED_IO_PORT_SPACE
-            {
+            if descriptor.memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
                 continue;
             }
 
-            let end =
-                descriptor_end(&descriptor, physical_limit)?;
+            let end = descriptor_end(&descriptor, physical_limit)?;
 
             for j in 0..i {
-                let previous = memory_map.descriptor(j)
-                    .ok_or(EFI_LOAD_ERROR)?;
+                let previous = memory_map.descriptor(j).ok_or(EFI_LOAD_ERROR)?;
 
-                if previous.memory_type
-                    == EFI_MEMORY_MAPPED_IO_PORT_SPACE
-                {
+                if previous.memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
                     continue;
                 }
 
-                let previous_end =
-                    descriptor_end(&previous, physical_limit)?;
+                let previous_end = descriptor_end(&previous, physical_limit)?;
 
-                if descriptor.physical_start < previous_end
-                    && previous.physical_start < end
-                {
+                if descriptor.physical_start < previous_end && previous.physical_start < end {
                     return Err(EFI_LOAD_ERROR);
                 }
             }
@@ -898,19 +747,16 @@ impl AddressSpace {
 
         // Construct the direct RAM map.
         for i in 0..memory_map.descriptor_count() {
-            let descriptor = memory_map.descriptor(i)
-                .ok_or(EFI_LOAD_ERROR)?;
+            let descriptor = memory_map.descriptor(i).ok_or(EFI_LOAD_ERROR)?;
 
             if !is_direct_map_candidate(&descriptor) {
                 continue;
             }
 
-            let end =
-                descriptor_end(&descriptor, physical_limit)?;
+            let end = descriptor_end(&descriptor, physical_limit)?;
 
             // Leave physical page zero unmapped.
-            let start =
-                descriptor.physical_start.max(PAGE_SIZE_4K);
+            let start = descriptor.physical_start.max(PAGE_SIZE_4K);
 
             let end = end.min(map_limit);
 
@@ -920,19 +766,11 @@ impl AddressSpace {
 
             // Do not introduce an accidental RAM alias
             // of the framebuffer.
-            if framebuffer.size != 0
-                && start < framebuffer_end
-                && framebuffer_start < end
-            {
+            if framebuffer.size != 0 && start < framebuffer_end && framebuffer_start < end {
                 return Err(EFI_LOAD_ERROR);
             }
 
-            self.map_direct_range(
-                boot_services,
-                start,
-                end,
-                &mut first_large,
-            )?;
+            self.map_direct_range(boot_services, start, end, &mut first_large)?;
         }
 
         Ok(first_large)
@@ -947,25 +785,15 @@ impl AddressSpace {
     ) -> Result<(), EfiStatus> {
         let mut physical = start;
 
-        let flags = ENTRY_PRESENT
-            | ENTRY_WRITABLE
-            | ENTRY_NO_EXECUTE;
+        let flags = ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_NO_EXECUTE;
 
         while physical < end {
-            let virtual_address =
-                DIRECT_MAP_OFFSET + physical;
+            let virtual_address = DIRECT_MAP_OFFSET + physical;
 
             let remaining = end - physical;
 
-            if physical & (PAGE_SIZE_2M - 1) == 0
-                && remaining >= PAGE_SIZE_2M
-            {
-                self.map_2mib_page(
-                    boot_services,
-                    virtual_address,
-                    physical,
-                    flags,
-                )?;
+            if physical & (PAGE_SIZE_2M - 1) == 0 && remaining >= PAGE_SIZE_2M {
+                self.map_2mib_page(boot_services, virtual_address, physical, flags)?;
 
                 if first_large.is_none() {
                     *first_large = Some(physical);
@@ -973,12 +801,7 @@ impl AddressSpace {
 
                 physical += PAGE_SIZE_2M;
             } else {
-                self.map_4k_page(
-                    boot_services,
-                    virtual_address,
-                    physical,
-                    flags,
-                )?;
+                self.map_4k_page(boot_services, virtual_address, physical, flags)?;
 
                 physical += PAGE_SIZE_4K;
             }
@@ -1032,11 +855,9 @@ impl AddressSpace {
                 return Err(EFI_LOAD_ERROR);
             }
 
-            let writable =
-                segment.flags & ELF_PROGRAM_FLAG_WRITE != 0;
+            let writable = segment.flags & ELF_PROGRAM_FLAG_WRITE != 0;
 
-            let executable =
-                segment.flags & ELF_PROGRAM_FLAG_EXECUTE != 0;
+            let executable = segment.flags & ELF_PROGRAM_FLAG_EXECUTE != 0;
 
             if writable && executable {
                 return Err(EFI_LOAD_ERROR);
@@ -1073,17 +894,13 @@ impl AddressSpace {
         transition: &Transition,
     ) -> Result<(), EfiStatus> {
         let expected_identity_bytes =
-            transition.code_size
-            + transition.stack_size()
-            + transition.descriptor_size();
+            transition.code_size + transition.stack_size() + transition.descriptor_size();
 
         let mut identity_bytes = 0u64;
 
         self.walk_mappings(|mapping| {
             // No writable executable mappings.
-            if mapping.flags & MAPPING_WRITE != 0
-                && mapping.flags & MAPPING_EXECUTE != 0
-            {
+            if mapping.flags & MAPPING_WRITE != 0 && mapping.flags & MAPPING_EXECUTE != 0 {
                 return Err(EFI_LOAD_ERROR);
             }
 
@@ -1094,10 +911,7 @@ impl AddressSpace {
 
             // Inspect lower-half mappings.
             if mapping.virtual_start < (1u64 << 47) {
-                if mapping.virtual_start == 0
-                    || mapping.virtual_start
-                        != mapping.physical_start
-                {
+                if mapping.virtual_start == 0 || mapping.virtual_start != mapping.physical_start {
                     return Err(EFI_LOAD_ERROR);
                 }
 
@@ -1136,9 +950,7 @@ impl AddressSpace {
             transition.stack_start,
             transition.stack_start,
             transition.stack_size(),
-            ENTRY_PRESENT
-                | ENTRY_WRITABLE
-                | ENTRY_NO_EXECUTE,
+            ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_NO_EXECUTE,
         )?;
 
         // GDT, IDTs, TSS and double-fault stack.
@@ -1147,9 +959,7 @@ impl AddressSpace {
             transition.descriptor_start,
             transition.descriptor_start,
             transition.descriptor_size(),
-            ENTRY_PRESENT
-                | ENTRY_WRITABLE
-                | ENTRY_NO_EXECUTE,
+            ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_NO_EXECUTE,
         )?;
 
         // Prevent writable aliases of the trampoline.
@@ -1188,9 +998,7 @@ impl AddressSpace {
 
         let page_count = pages_for_size(mapped_size)?;
 
-        let rounded_size = page_count
-            .checked_mul(PAGE_SIZE_4K)
-            .ok_or(EFI_LOAD_ERROR)?;
+        let rounded_size = page_count.checked_mul(PAGE_SIZE_4K).ok_or(EFI_LOAD_ERROR)?;
 
         let virtual_last = virtual_page_start
             .checked_add(rounded_size - 1)
@@ -1200,21 +1008,16 @@ impl AddressSpace {
             .checked_add(rounded_size - 1)
             .ok_or(EFI_LOAD_ERROR)?;
 
-        if !is_canonical_48(virtual_page_start)
-            || !is_canonical_48(virtual_last)
-        {
+        if !is_canonical_48(virtual_page_start) || !is_canonical_48(virtual_last) {
             return Err(EFI_LOAD_ERROR);
         }
 
         // A mapping must not cross the non-canonical hole.
-        if (virtual_page_start >> 47)
-            != (virtual_last >> 47)
-        {
+        if (virtual_page_start >> 47) != (virtual_last >> 47) {
             return Err(EFI_LOAD_ERROR);
         }
 
-        if physical_page_start & !ADDRESS_MASK != 0
-            || physical_last & !(ADDRESS_MASK | 0xFFF) != 0
+        if physical_page_start & !ADDRESS_MASK != 0 || physical_last & !(ADDRESS_MASK | 0xFFF) != 0
         {
             return Err(EFI_LOAD_ERROR);
         }
@@ -1275,11 +1078,8 @@ impl AddressSpace {
 
         install_leaf(
             &mut (*pt).entries[pt_index],
-            (physical_address & ADDRESS_MASK)
-                | flags
-                | ENTRY_PRESENT,
+            (physical_address & ADDRESS_MASK) | flags | ENTRY_PRESENT,
         )
-
     }
 
     unsafe fn map_2mib_page(
@@ -1315,10 +1115,7 @@ impl AddressSpace {
 
         install_leaf(
             &mut (*pd).entries[pd_index],
-            (physical_address & ADDRESS_MASK)
-                | flags
-                | ENTRY_PRESENT
-                | ENTRY_HUGE_PAGE,
+            (physical_address & ADDRESS_MASK) | flags | ENTRY_PRESENT | ENTRY_HUGE_PAGE,
         )
     }
 }
@@ -1353,17 +1150,12 @@ unsafe fn ensure_next_table(
 
     let table = allocate_zeroed_table(boot_services)?;
 
-    *entry = (table as u64 & ADDRESS_MASK)
-        | ENTRY_PRESENT
-        | ENTRY_WRITABLE;
+    *entry = (table as u64 & ADDRESS_MASK) | ENTRY_PRESENT | ENTRY_WRITABLE;
 
     Ok(table)
 }
 
-fn install_leaf(
-    entry: &mut u64,
-    value: u64,
-) -> Result<(), EfiStatus> {
+fn install_leaf(entry: &mut u64, value: u64) -> Result<(), EfiStatus> {
     if *entry & ENTRY_PRESENT != 0 {
         return Err(EFI_LOAD_ERROR);
     }

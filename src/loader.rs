@@ -7,6 +7,8 @@ use crate::uefi::{
     EFI_LOADER_CODE, EFI_LOADER_DATA, EFI_LOAD_ERROR, EFI_PAGE_SIZE,
 };
 
+use crate::boot_request::{BootRequest, NOTE_NAME, NOTE_TYPE};
+
 pub const MAX_LOAD_SEGMENTS: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -42,6 +44,8 @@ pub struct LoadedKernel {
 
     segments: [LoadedSegment; MAX_LOAD_SEGMENTS],
     segment_count: usize,
+
+    pub request: BootRequest,
 }
 
 impl LoadedKernel {
@@ -73,6 +77,38 @@ pub fn load_kernel_elf(
     console.write_line("Checking ELF64 program header table...");
 
     validate_program_header_table(console, kernel_file, &elf_header)?;
+
+    console.write_line("");
+    console.write_line("Checking kernel boot request...");
+
+    let request = read_boot_request(console, kernel_file, &elf_header)?;
+
+    console.write_str("  Protocol major: ");
+    console.write_u64_dec(request.major as u64);
+    console.write_line("");
+
+    console.write_str("  Minimum minor:  ");
+    console.write_u64_dec(request.minimum_minor as u64);
+    console.write_line("");
+
+    console.write_str("  Boot profile:   ");
+    console.write_u64_dec(request.profile as u64);
+    console.write_line("");
+
+    console.write_str("  Required tags:  ");
+    console.write_u64_hex(request.required_tags);
+    console.write_line("");
+
+    console.write_str("  Optional tags:  ");
+    console.write_u64_hex(request.optional_tags);
+    console.write_line("");
+
+    console.write_str("  Required features: ");
+    console.write_u64_hex(request.required_features);
+    console.write_line("");
+
+    console.write_line("Boot request accepted.");
+    console.write_line("");
 
     let load_segment_count = validate_load_segments(console, kernel_file, &elf_header)?;
 
@@ -179,7 +215,137 @@ pub fn load_kernel_elf(
 
         segments,
         segment_count,
+
+        request,
     })
+}
+
+fn align_note(value: usize, alignment: usize) -> Result<usize, EfiStatus> {
+    value
+        .checked_add(alignment - 1)
+        .map(|v| v & !(alignment - 1))
+        .ok_or(EFI_LOAD_ERROR)
+}
+
+fn parse_note_segment(
+    console: &mut Console,
+    bytes: &[u8],
+    alignment: usize,
+    request: &mut Option<BootRequest>,
+) -> Result<(), EfiStatus> {
+    let mut offset = 0usize;
+
+    while offset < bytes.len() {
+        ensure_range_inside_file(bytes, offset, 12)?;
+
+        let name_size = read_struct::<u32>(bytes, offset)? as usize;
+
+        let descriptor_size = read_struct::<u32>(bytes, offset + 4)? as usize;
+
+        let note_type = read_struct::<u32>(bytes, offset + 8)?;
+
+        let name_start = offset + 12;
+
+        let name_end = checked_add(name_start, name_size)?;
+
+        let descriptor_start = align_note(name_end, alignment)?;
+
+        let descriptor_end = checked_add(descriptor_start, descriptor_size)?;
+
+        let next = align_note(descriptor_end, alignment)?;
+
+        if next > bytes.len() {
+            return Err(EFI_LOAD_ERROR);
+        }
+
+        let name = &bytes[name_start..name_end];
+
+        if name == NOTE_NAME && note_type == NOTE_TYPE {
+            if request.is_some() {
+                console.write_line("Duplicate Sentinel boot request.");
+
+                return Err(EFI_LOAD_ERROR);
+            }
+
+            if alignment != 4 {
+                console.write_line("Invalid Sentinel note alignment.");
+
+                return Err(EFI_LOAD_ERROR);
+            }
+
+            let name_padding = &bytes[name_end..descriptor_start];
+
+            let descriptor_padding = &bytes[descriptor_end..next];
+
+            if name_padding.iter().any(|&b| b != 0) || descriptor_padding.iter().any(|&b| b != 0) {
+                return Err(EFI_LOAD_ERROR);
+            }
+
+            let descriptor = &bytes[descriptor_start..descriptor_end];
+
+            *request = Some(BootRequest::decode(descriptor).map_err(|message| {
+                console.write_line(message);
+                EFI_LOAD_ERROR
+            })?);
+        }
+
+        offset = next;
+    }
+
+    Ok(())
+}
+
+fn read_boot_request(
+    console: &mut Console,
+    kernel_file: &[u8],
+    elf_header: &Elf64Header,
+) -> Result<BootRequest, EfiStatus> {
+    let mut request = None;
+
+    for index in 0..elf_header.program_header_entry_count as usize {
+        let header = read_program_header(kernel_file, elf_header, index)?;
+
+        if !header.is_note() {
+            continue;
+        }
+
+        let alignment = match header.align {
+            4 => 4usize,
+            8 => 8usize,
+
+            _ => {
+                console.write_line("Unsupported ELF note alignment.");
+
+                return Err(EFI_LOAD_ERROR);
+            }
+        };
+
+        let start = u64_to_usize(header.offset)?;
+        let size = u64_to_usize(header.file_size)?;
+
+        if start & (alignment - 1) != 0 {
+            return Err(EFI_LOAD_ERROR);
+        }
+
+        ensure_range_inside_file(kernel_file, start, size)?;
+
+        parse_note_segment(
+            console,
+            &kernel_file[start..start + size],
+            alignment,
+            &mut request,
+        )?;
+    }
+
+    match request {
+        Some(request) => Ok(request),
+
+        None => {
+            console.write_line("Kernel has no Sentinel boot request.");
+
+            Err(EFI_LOAD_ERROR)
+        }
+    }
 }
 
 fn validate_elf_header(console: &mut Console, elf_header: &Elf64Header) -> Result<(), EfiStatus> {

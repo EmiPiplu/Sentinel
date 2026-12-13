@@ -12,17 +12,7 @@ const MSR_MTRR_PHYSBASE0: u32 = 0x200;
 const MSR_MTRR_PHYSMASK0: u32 = 0x201;
 
 const FIXED_MTRRS: [u32; 11] = [
-    0x250,
-    0x258,
-    0x259,
-    0x268,
-    0x269,
-    0x26A,
-    0x26B,
-    0x26C,
-    0x26D,
-    0x26E,
-    0x26F,
+    0x250, 0x258, 0x259, 0x268, 0x269, 0x26A, 0x26B, 0x26C, 0x26D, 0x26E, 0x26F,
 ];
 
 pub fn type_name(value: u8) -> &'static str {
@@ -46,9 +36,7 @@ impl Pat {
         let features = __cpuid(1);
 
         // MSR and PAT support.
-        if features.edx & (1 << 5) == 0
-            || features.edx & (1 << 16) == 0
-        {
+        if features.edx & (1 << 5) == 0 || features.edx & (1 << 16) == 0 {
             return None;
         }
 
@@ -92,27 +80,21 @@ impl Mtrrs {
         let features = __cpuid(1);
 
         // MSR and MTRR support.
-        if features.edx & (1 << 5) == 0
-            || features.edx & (1 << 12) == 0
-        {
+        if features.edx & (1 << 5) == 0 || features.edx & (1 << 12) == 0 {
             return None;
         }
 
         let capabilities = read_msr(MSR_MTRRCAP);
         let default_type = read_msr(MSR_MTRR_DEF_TYPE);
 
-        let variable_count =
-            (capabilities & 0xFF) as usize;
+        let variable_count = (capabilities & 0xFF) as usize;
 
         let mut result = Self {
             capabilities,
             default_type,
             variable_count,
 
-            variable: [VariableMtrr {
-                base: 0,
-                mask: 0,
-            }; 255],
+            variable: [VariableMtrr { base: 0, mask: 0 }; 255],
 
             fixed: [0; 11],
         };
@@ -121,20 +103,14 @@ impl Mtrrs {
             let offset = index as u32 * 2;
 
             result.variable[index] = VariableMtrr {
-                base: read_msr(
-                    MSR_MTRR_PHYSBASE0 + offset
-                ),
-                mask: read_msr(
-                    MSR_MTRR_PHYSMASK0 + offset
-                ),
+                base: read_msr(MSR_MTRR_PHYSBASE0 + offset),
+                mask: read_msr(MSR_MTRR_PHYSMASK0 + offset),
             };
         }
 
         // Fixed-range MTRRs supported.
         if capabilities & (1 << 8) != 0 {
-            for (index, msr) in
-                FIXED_MTRRS.iter().enumerate()
-            {
+            for (index, msr) in FIXED_MTRRS.iter().enumerate() {
                 result.fixed[index] = read_msr(*msr);
             }
         }
@@ -147,50 +123,30 @@ impl Mtrrs {
     }
 
     pub fn fixed_enabled(&self) -> bool {
-        self.enabled()
-            && self.capabilities & (1 << 8) != 0
-            && self.default_type & (1 << 10) != 0
+        self.enabled() && self.capabilities & (1 << 8) != 0 && self.default_type & (1 << 10) != 0
     }
     fn fixed_type_at(&self, physical: u64) -> (u8, u64) {
-        let (register, slot, granularity) =
-            if physical < 0x80000 {
-                (0, physical / 0x10000, 0x10000)
-            } else if physical < 0xC0000 {
-                let offset = physical - 0x80000;
+        let (register, slot, granularity) = if physical < 0x80000 {
+            (0, physical / 0x10000, 0x10000)
+        } else if physical < 0xC0000 {
+            let offset = physical - 0x80000;
 
-                (
-                    1 + offset / 0x20000,
-                    (offset % 0x20000) / 0x4000,
-                    0x4000,
-                )
-            } else {
-                let offset = physical - 0xC0000;
+            (1 + offset / 0x20000, (offset % 0x20000) / 0x4000, 0x4000)
+        } else {
+            let offset = physical - 0xC0000;
 
-                (
-                    3 + offset / 0x8000,
-                    (offset % 0x8000) / 0x1000,
-                    0x1000,
-                )
-            };
+            (3 + offset / 0x8000, (offset % 0x8000) / 0x1000, 0x1000)
+        };
 
-        let value =
-            (self.fixed[register as usize] >> (slot * 8))
-                as u8;
+        let value = (self.fixed[register as usize] >> (slot * 8)) as u8;
 
-        let end =
-            (physical & !(granularity - 1)) + granularity;
+        let end = (physical & !(granularity - 1)) + granularity;
 
         (value, end)
     }
 
-    pub fn type_at(
-        &self,
-        physical: u64,
-        physical_bits: u8,
-    ) -> Option<(u8, u64)> {
-        if !(32..=52).contains(&physical_bits)
-            || !self.enabled()
-        {
+    pub fn type_at(&self, physical: u64, physical_bits: u8) -> Option<(u8, u64)> {
+        if !(32..=52).contains(&physical_bits) || !self.enabled() {
             return None;
         }
 
@@ -217,8 +173,7 @@ impl Mtrrs {
                 continue;
             }
 
-            let (start, end, memory_type) =
-                entry.range(physical_bits)?;
+            let (start, end, memory_type) = entry.range(physical_bits)?;
 
             if physical < start {
                 next_boundary = next_boundary.min(start);
@@ -231,10 +186,7 @@ impl Mtrrs {
 
             next_boundary = next_boundary.min(end);
 
-            matched_type = Some(match (
-                matched_type,
-                memory_type,
-            ) {
+            matched_type = Some(match (matched_type, memory_type) {
                 (None, 0 | 6) => memory_type,
 
                 // UC takes precedence over WB.
@@ -247,23 +199,16 @@ impl Mtrrs {
             });
         }
 
-        let memory_type = matched_type.unwrap_or(
-            (self.default_type & 0xFF) as u8
-        );
+        let memory_type = matched_type.unwrap_or((self.default_type & 0xFF) as u8);
 
         match memory_type {
             0 | 6 => Some((memory_type, next_boundary)),
             _ => None,
         }
     }
-
 }
 
-pub fn dump(
-    console: &mut Console,
-    pat: &Pat,
-    mtrrs: &Mtrrs,
-) {
+pub fn dump(console: &mut Console, pat: &Pat, mtrrs: &Mtrrs) {
     console.write_line("=== MEMORY TYPES ===");
 
     console.write_str("CR0: ");
@@ -296,19 +241,13 @@ pub fn dump(
     console.write_line("");
 
     console.write_str("  Enabled: ");
-    console.write_line(
-        if mtrrs.enabled() { "YES" } else { "NO" }
-    );
+    console.write_line(if mtrrs.enabled() { "YES" } else { "NO" });
 
     console.write_str("  Fixed enabled: ");
-    console.write_line(
-        if mtrrs.fixed_enabled() { "YES" } else { "NO" }
-    );
+    console.write_line(if mtrrs.fixed_enabled() { "YES" } else { "NO" });
 
     console.write_str("  Default memory type: ");
-    console.write_line(
-        type_name((mtrrs.default_type & 0xFF) as u8)
-    );
+    console.write_line(type_name((mtrrs.default_type & 0xFF) as u8));
 
     console.write_line("");
     console.write_line("Variable MTRRs:");
@@ -334,9 +273,7 @@ pub fn dump(
         console.write_line("");
 
         console.write_str("    Type: ");
-        console.write_line(
-            type_name((entry.base & 0xFF) as u8)
-        );
+        console.write_line(type_name((entry.base & 0xFF) as u8));
     }
 
     if mtrrs.fixed_enabled() {
@@ -360,13 +297,8 @@ impl VariableMtrr {
         self.mask & (1 << 11) != 0
     }
 
-    pub fn range(
-        &self,
-        physical_bits: u8,
-    ) -> Option<(u64, u64, u8)> {
-        if !self.enabled()
-            || !(32..=52).contains(&physical_bits)
-        {
+    pub fn range(&self, physical_bits: u8) -> Option<(u64, u64, u8)> {
+        if !self.enabled() || !(32..=52).contains(&physical_bits) {
             return None;
         }
 
@@ -376,12 +308,9 @@ impl VariableMtrr {
         let base = self.base & address_mask;
         let mask = self.mask & address_mask;
 
-        let length =
-            ((!mask) & address_mask) + 0x1000;
+        let length = ((!mask) & address_mask) + 0x1000;
 
-        if !length.is_power_of_two()
-            || base & (length - 1) != 0
-        {
+        if !length.is_power_of_two() || base & (length - 1) != 0 {
             return None;
         }
 
@@ -391,18 +320,11 @@ impl VariableMtrr {
             return None;
         }
 
-        Some((
-            base,
-            end,
-            (self.base & 0xFF) as u8,
-        ))
+        Some((base, end, (self.base & 0xFF) as u8))
     }
 }
 
-pub fn effective_type(
-    pat_type: u8,
-    mtrr_type: u8,
-) -> Option<u32> {
+pub fn effective_type(pat_type: u8, mtrr_type: u8) -> Option<u32> {
     match (pat_type, mtrr_type) {
         // Effective UC.
         (0, 0 | 6) => Some(0),

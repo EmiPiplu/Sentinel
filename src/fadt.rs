@@ -24,7 +24,8 @@ impl Fadt<'_> {
         Some(u16::from_le_bytes(
             self.bytes
                 .get(offset..offset.checked_add(2)?)?
-                .try_into().ok()?
+                .try_into()
+                .ok()?,
         ))
     }
 
@@ -32,28 +33,22 @@ impl Fadt<'_> {
         Some(u32::from_le_bytes(
             self.bytes
                 .get(offset..offset.checked_add(4)?)?
-                .try_into().ok()?
+                .try_into()
+                .ok()?,
         ))
     }
 }
 
 impl<'a> Fadt<'a> {
     pub fn parse(table: &AcpiTable<'a>) -> Option<Self> {
-        if &table.signature != b"FACP"
-            || !table.checksum_valid
-            || table.bytes.len() < 116
-        {
+        if &table.signature != b"FACP" || !table.checksum_valid || table.bytes.len() < 116 {
             return None;
         }
 
-        let flags = u32::from_le_bytes(
-            table.bytes[112..116].try_into().ok()?
-        );
+        let flags = u32::from_le_bytes(table.bytes[112..116].try_into().ok()?);
 
         let boot_flags = if table.revision >= 3 {
-            Some(u16::from_le_bytes(
-                table.bytes[109..111].try_into().ok()?
-            ))
+            Some(u16::from_le_bytes(table.bytes[109..111].try_into().ok()?))
         } else {
             None
         };
@@ -113,25 +108,21 @@ impl Fadt<'_> {
 }
 
 impl Fadt<'_> {
-    pub fn feature_rows(
-        &self,
-    ) -> impl AsRef<[(&'static str, bool)]> {
+    pub fn feature_rows(&self) -> impl AsRef<[(&'static str, bool)]> {
         [
             ("WBINVD supported", self.has_flag(0)),
             ("WBINVD flush only", self.has_flag(1)),
             ("Processor C1", self.has_flag(2)),
             ("C2 on multiprocessor", self.has_flag(3)),
-
             ("Control-method power button", self.has_flag(4)),
             ("Control-method sleep button", self.has_flag(5)),
-
             ("RTC wake from S4", self.has_flag(7)),
             ("32-bit PM timer", self.has_flag(8)),
             ("Docking capability", self.has_flag(9)),
-
-            ("Reset register supported",
-                self.revision >= 3 && self.has_flag(10)),
-
+            (
+                "Reset register supported",
+                self.revision >= 3 && self.has_flag(10),
+            ),
             ("Sealed case", self.has_flag(11)),
             ("Headless platform", self.has_flag(12)),
             ("PCIe wake", self.has_flag(14)),
@@ -142,9 +133,7 @@ impl Fadt<'_> {
         ]
     }
 
-    pub fn boot_feature_rows(
-        &self,
-    ) -> Option<[(&'static str, bool); 6]> {
+    pub fn boot_feature_rows(&self) -> Option<[(&'static str, bool); 6]> {
         let flags = self.boot_flags?;
 
         Some([
@@ -168,31 +157,26 @@ pub struct PowerRegisterBlock {
 impl Fadt<'_> {
     pub const REGISTER_BLOCK_COUNT: usize = 8;
 
-    pub fn register_block(
-        &self,
-        index: usize,
-    ) -> Option<PowerRegisterBlock> {
+    pub fn register_block(&self, index: usize) -> Option<PowerRegisterBlock> {
         let (name, legacy, extended, length) = match index {
-            0 => ("PM1a Event",   56, 148, 88),
-            1 => ("PM1b Event",   60, 160, 88),
+            0 => ("PM1a Event", 56, 148, 88),
+            1 => ("PM1b Event", 60, 160, 88),
             2 => ("PM1a Control", 64, 172, 89),
             3 => ("PM1b Control", 68, 184, 89),
-            4 => ("PM2 Control",  72, 196, 90),
-            5 => ("PM Timer",     76, 208, 91),
-            6 => ("GPE0",         80, 220, 92),
-            7 => ("GPE1",         84, 232, 93),
+            4 => ("PM2 Control", 72, 196, 90),
+            5 => ("PM Timer", 76, 208, 91),
+            6 => ("GPE0", 80, 220, 92),
+            7 => ("GPE1", 84, 232, 93),
             _ => return None,
         };
 
         Some(PowerRegisterBlock {
             name,
 
-            legacy_address: self.dword(legacy)
-                .filter(|&address| address != 0),
+            legacy_address: self.dword(legacy).filter(|&address| address != 0),
 
             extended_address: if self.revision >= 3 {
-                GenericAddress::parse(self.bytes, extended)
-                    .filter(|gas| gas.is_present())
+                GenericAddress::parse(self.bytes, extended).filter(|gas| gas.is_present())
             } else {
                 None
             },
@@ -208,8 +192,7 @@ impl Fadt<'_> {
             return None;
         }
 
-        GenericAddress::parse(self.bytes, 116)
-            .filter(|gas| gas.is_present())
+        GenericAddress::parse(self.bytes, 116).filter(|gas| gas.is_present())
     }
 
     pub fn reset_value(&self) -> Option<u8> {
@@ -222,8 +205,7 @@ impl Fadt<'_> {
             return None;
         }
 
-        GenericAddress::parse(self.bytes, 244)
-            .filter(|gas| gas.is_present())
+        GenericAddress::parse(self.bytes, 244).filter(|gas| gas.is_present())
     }
 
     pub fn sleep_status(&self) -> Option<GenericAddress> {
@@ -231,7 +213,6 @@ impl Fadt<'_> {
             return None;
         }
 
-        GenericAddress::parse(self.bytes, 256)
-            .filter(|gas| gas.is_present())
+        GenericAddress::parse(self.bytes, 256).filter(|gas| gas.is_present())
     }
 }

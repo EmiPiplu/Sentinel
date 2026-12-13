@@ -4,8 +4,6 @@ pub type EfiMemoryType = u32;
 
 pub type EfiAllocateType = u32;
 
-
-
 pub const EFI_PAGE_SIZE: u64 = 4096;
 
 pub const EFI_ALLOCATE_ANY_PAGES: EfiAllocateType = 0;
@@ -62,28 +60,19 @@ impl MemoryMap {
     pub fn validate_layout(&self) -> bool {
         !self.buffer.is_null()
             && self.descriptor_version == 1
-            && self.descriptor_size
-                >= core::mem::size_of::<EfiMemoryDescriptor>()
+            && self.descriptor_size >= core::mem::size_of::<EfiMemoryDescriptor>()
             && self.size != 0
             && self.size % self.descriptor_size == 0
     }
 
-    pub unsafe fn descriptor(
-        &self,
-        index: usize,
-    ) -> Option<EfiMemoryDescriptor> {
-        if !self.validate_layout()
-            || index >= self.descriptor_count()
-        {
+    pub unsafe fn descriptor(&self, index: usize) -> Option<EfiMemoryDescriptor> {
+        if !self.validate_layout() || index >= self.descriptor_count() {
             return None;
         }
 
-        let offset = index
-            .checked_mul(self.descriptor_size)?;
+        let offset = index.checked_mul(self.descriptor_size)?;
 
-        let pointer = (self.buffer as *const u8)
-            .add(offset)
-            as *const EfiMemoryDescriptor;
+        let pointer = (self.buffer as *const u8).add(offset) as *const EfiMemoryDescriptor;
 
         Some(core::ptr::read_unaligned(pointer))
     }
@@ -97,10 +86,8 @@ pub type EfiGetMemoryMap = unsafe extern "efiapi" fn(
     descriptor_version: *mut u32,
 ) -> EfiStatus;
 
-pub type EfiExitBootServices = unsafe extern "efiapi" fn(
-    image_handle: EfiHandle,
-    map_key: usize,
-) -> EfiStatus;
+pub type EfiExitBootServices =
+    unsafe extern "efiapi" fn(image_handle: EfiHandle, map_key: usize) -> EfiStatus;
 
 pub type EfiAllocatePages = unsafe extern "efiapi" fn(
     allocate_type: EfiAllocateType,
@@ -109,10 +96,8 @@ pub type EfiAllocatePages = unsafe extern "efiapi" fn(
     memory: *mut EfiPhysicalAddress,
 ) -> EfiStatus;
 
-pub type EfiFreePages = unsafe extern "efiapi" fn(
-    memory: EfiPhysicalAddress,
-    pages: usize,
-) -> EfiStatus;
+pub type EfiFreePages =
+    unsafe extern "efiapi" fn(memory: EfiPhysicalAddress, pages: usize) -> EfiStatus;
 
 pub type EfiAllocatePool = unsafe extern "efiapi" fn(
     pool_type: EfiMemoryType,
@@ -120,9 +105,7 @@ pub type EfiAllocatePool = unsafe extern "efiapi" fn(
     buffer: *mut *mut EfiVoid,
 ) -> EfiStatus;
 
-pub type EfiFreePool = unsafe extern "efiapi" fn(
-    buffer: *mut EfiVoid,
-) -> EfiStatus;
+pub type EfiFreePool = unsafe extern "efiapi" fn(buffer: *mut EfiVoid) -> EfiStatus;
 
 pub fn align_down(value: u64, alignment: u64) -> u64 {
     value & !(alignment - 1)
@@ -154,9 +137,7 @@ pub fn pages_for_range(start: u64, size: u64) -> Option<usize> {
 
 pub const EFI_UNACCEPTED_MEMORY: EfiMemoryType = 15;
 
-pub fn memory_type_name(
-    memory_type: EfiMemoryType,
-) -> &'static str {
+pub fn memory_type_name(memory_type: EfiMemoryType) -> &'static str {
     match memory_type {
         0 => "Reserved",
         1 => "Loader Code",
@@ -179,24 +160,15 @@ pub fn memory_type_name(
 }
 
 const _: () = {
-    use core::mem::{size_of, offset_of};
+    use core::mem::{offset_of, size_of};
 
     assert!(size_of::<EfiMemoryDescriptor>() == 40);
 
-    assert!(offset_of!(
-        EfiMemoryDescriptor, physical_start
-    ) == 8);
+    assert!(offset_of!(EfiMemoryDescriptor, physical_start) == 8);
 
-    assert!(offset_of!(
-        EfiMemoryDescriptor, virtual_start
-    ) == 16);
+    assert!(offset_of!(EfiMemoryDescriptor, virtual_start) == 16);
 
-    assert!(offset_of!(
-        EfiMemoryDescriptor, number_of_pages
-    ) == 24);
+    assert!(offset_of!(EfiMemoryDescriptor, number_of_pages) == 24);
 
-    assert!(offset_of!(
-        EfiMemoryDescriptor, attribute
-    ) == 32);
+    assert!(offset_of!(EfiMemoryDescriptor, attribute) == 32);
 };
-

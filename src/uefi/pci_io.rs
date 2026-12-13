@@ -1,15 +1,13 @@
-use super::types::*;
 use super::guid::EfiGuid;
 use super::status::*;
+use super::types::*;
 
-pub const PCI_IO_PROTOCOL_GUID: EfiGuid =
-    EfiGuid::new(
-        0x4CF5B200,
-        0x68B8,
-        0x4CA5,
-        [0x9E, 0xEC, 0xB2, 0x3E,
-         0x3F, 0x50, 0x02, 0x9A],
-    );
+pub const PCI_IO_PROTOCOL_GUID: EfiGuid = EfiGuid::new(
+    0x4CF5B200,
+    0x68B8,
+    0x4CA5,
+    [0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A],
+);
 
 pub const PCI_IO_WIDTH_UINT32: u32 = 2;
 
@@ -64,21 +62,15 @@ pub struct EfiPciIoProtocol {
 }
 
 const _: () = {
-    use core::mem::{size_of, offset_of};
+    use core::mem::{offset_of, size_of};
 
     assert!(size_of::<EfiPciIoProtocol>() == 160);
 
-    assert!(offset_of!(
-        EfiPciIoProtocol, pci_read
-    ) == 48);
+    assert!(offset_of!(EfiPciIoProtocol, pci_read) == 48);
 
-    assert!(offset_of!(
-        EfiPciIoProtocol, get_location
-    ) == 112);
+    assert!(offset_of!(EfiPciIoProtocol, get_location) == 112);
 
-    assert!(offset_of!(
-        EfiPciIoProtocol, rom_image
-    ) == 152);
+    assert!(offset_of!(EfiPciIoProtocol, rom_image) == 152);
 };
 
 #[repr(C)]
@@ -100,9 +92,7 @@ pub struct PciIo {
 }
 
 impl PciIo {
-    pub unsafe fn new(
-        protocol: *mut EfiPciIoProtocol,
-    ) -> Option<Self> {
+    pub unsafe fn new(protocol: *mut EfiPciIoProtocol) -> Option<Self> {
         if protocol.is_null() {
             return None;
         }
@@ -130,11 +120,7 @@ impl PciIo {
             return Err(status);
         }
 
-        if segment > 0xFFFF
-            || bus > 255
-            || device > 31
-            || function > 7
-        {
+        if segment > 0xFFFF || bus > 255 || device > 31 || function > 7 {
             return Err(EFI_LOAD_ERROR);
         }
 
@@ -147,18 +133,12 @@ impl PciIo {
         })
     }
 
-    pub fn read_dwords(
-        &self,
-        offset: u32,
-        buffer: &mut [u32],
-    ) -> Result<(), EfiStatus> {
+    pub fn read_dwords(&self, offset: u32, buffer: &mut [u32]) -> Result<(), EfiStatus> {
         if buffer.is_empty() || offset & 3 != 0 {
             return Err(EFI_INVALID_PARAMETER);
         }
 
-        let size = buffer.len()
-            .checked_mul(4)
-            .ok_or(EFI_INVALID_PARAMETER)?;
+        let size = buffer.len().checked_mul(4).ok_or(EFI_INVALID_PARAMETER)?;
 
         let end = (offset as usize)
             .checked_add(size)
@@ -184,5 +164,4 @@ impl PciIo {
             Ok(())
         }
     }
-
 }

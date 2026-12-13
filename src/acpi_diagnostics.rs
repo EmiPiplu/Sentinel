@@ -1,35 +1,24 @@
-use crate::firmware::{
-    FirmwareInfo,
-    ACPI_10_GUID,
-    ACPI_20_GUID,
-};
+use crate::firmware::{FirmwareInfo, ACPI_10_GUID, ACPI_20_GUID};
 
-use crate::memory_diagnostics::{
-    MemorySnapshot,
-    firmware_bytes,
-};
+use crate::memory_diagnostics::{firmware_bytes, MemorySnapshot};
 
 const SDT_HEADER_SIZE: usize = 36;
 const MAX_ROOT_ENTRIES: usize = 512;
 
 fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
-        data.get(offset..offset.checked_add(4)?)?
-            .try_into().ok()?
+        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
 }
 
 fn read_u64(data: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(
-        data.get(offset..offset.checked_add(8)?)?
-            .try_into().ok()?
+        data.get(offset..offset.checked_add(8)?)?.try_into().ok()?,
     ))
 }
 
 fn checksum_valid(data: &[u8]) -> bool {
-    data.iter()
-        .fold(0u8, |sum, &byte| sum.wrapping_add(byte))
-        == 0
+    data.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte)) == 0
 }
 
 pub struct Rsdp {
@@ -44,13 +33,8 @@ pub struct Rsdp {
 }
 
 impl Rsdp {
-    unsafe fn read(
-        memory: &MemorySnapshot<'_>,
-        address: u64,
-    ) -> Option<Self> {
-        let legacy = unsafe {
-            firmware_bytes(memory, address, 20)?
-        };
+    unsafe fn read(memory: &MemorySnapshot<'_>, address: u64) -> Option<Self> {
+        let legacy = unsafe { firmware_bytes(memory, address, 20)? };
 
         if &legacy[..8] != b"RSD PTR " {
             return None;
@@ -65,17 +49,14 @@ impl Rsdp {
             revision: legacy[15],
             oem_id: legacy[9..15].try_into().ok()?,
 
-            rsdt_address:
-                read_u32(legacy, 16)? as u64,
+            rsdt_address: read_u32(legacy, 16)? as u64,
 
             xsdt_address: 0,
             length: 20,
         };
 
         if result.revision >= 2 {
-            let header = unsafe {
-                firmware_bytes(memory, address, 36)?
-            };
+            let header = unsafe { firmware_bytes(memory, address, 36)? };
 
             let length = read_u32(header, 20)? as usize;
 
@@ -83,16 +64,13 @@ impl Rsdp {
                 return None;
             }
 
-            let extended = unsafe {
-                firmware_bytes(memory, address, length)?
-            };
+            let extended = unsafe { firmware_bytes(memory, address, length)? };
 
             if !checksum_valid(extended) {
                 return None;
             }
 
-            result.xsdt_address =
-                read_u64(extended, 24)?;
+            result.xsdt_address = read_u64(extended, 24)?;
 
             result.length = length;
         }
@@ -121,17 +99,8 @@ pub struct AcpiTable<'a> {
 }
 
 impl<'a> AcpiTable<'a> {
-    pub unsafe fn read(
-        memory: &'a MemorySnapshot<'_>,
-        address: u64,
-    ) -> Option<Self> {
-        let header = unsafe {
-            firmware_bytes(
-                memory,
-                address,
-                SDT_HEADER_SIZE,
-            )?
-        };
+    pub unsafe fn read(memory: &'a MemorySnapshot<'_>, address: u64) -> Option<Self> {
+        let header = unsafe { firmware_bytes(memory, address, SDT_HEADER_SIZE)? };
 
         let length = read_u32(header, 4)? as usize;
 
@@ -139,9 +108,7 @@ impl<'a> AcpiTable<'a> {
             return None;
         }
 
-        let bytes = unsafe {
-            firmware_bytes(memory, address, length)?
-        };
+        let bytes = unsafe { firmware_bytes(memory, address, length)? };
 
         Some(Self {
             address,
@@ -229,15 +196,11 @@ impl<'a> AcpiRoot<'a> {
         memory: &'a MemorySnapshot<'_>,
     ) -> Option<Self> {
         for guid in [ACPI_20_GUID, ACPI_10_GUID] {
-            let Some(address) =
-                firmware.find_table(&guid)
-            else {
+            let Some(address) = firmware.find_table(&guid) else {
                 continue;
             };
 
-            let Some(rsdp) = (unsafe {
-                Rsdp::read(memory, address)
-            }) else {
+            let Some(rsdp) = (unsafe { Rsdp::read(memory, address) }) else {
                 continue;
             };
 
@@ -251,20 +214,15 @@ impl<'a> AcpiRoot<'a> {
                     continue;
                 }
 
-                let Some(root) = (unsafe {
-                    AcpiTable::read(memory, address)
-                }) else {
+                let Some(root) = (unsafe { AcpiTable::read(memory, address) }) else {
                     continue;
                 };
 
-                if root.signature != signature
-                    || !root.checksum_valid
-                {
+                if root.signature != signature || !root.checksum_valid {
                     continue;
                 }
 
-                let payload_size =
-                    root.length - SDT_HEADER_SIZE;
+                let payload_size = root.length - SDT_HEADER_SIZE;
 
                 if payload_size % width != 0 {
                     continue;
@@ -291,8 +249,7 @@ impl<'a> AcpiRoot<'a> {
             return None;
         }
 
-        let offset = SDT_HEADER_SIZE
-            + index * self.entry_width;
+        let offset = SDT_HEADER_SIZE + index * self.entry_width;
 
         match self.entry_width {
             4 => Some(read_u32(self.root.bytes, offset)? as u64),
@@ -309,9 +266,7 @@ impl<'a> AcpiRoot<'a> {
     ) -> Option<AcpiTable<'a>> {
         let address = self.entry_address(index)?;
 
-        unsafe {
-            AcpiTable::read(memory, address)
-        }
+        unsafe { AcpiTable::read(memory, address) }
     }
 
     pub unsafe fn find_table(
@@ -320,15 +275,11 @@ impl<'a> AcpiRoot<'a> {
         signature: &[u8; 4],
     ) -> Option<AcpiTable<'a>> {
         for index in 0..self.entry_count {
-            let Some(table) = (unsafe {
-                self.table(memory, index)
-            }) else {
+            let Some(table) = (unsafe { self.table(memory, index) }) else {
                 continue;
             };
 
-            if &table.signature == signature
-                && table.checksum_valid
-            {
+            if &table.signature == signature && table.checksum_valid {
                 return Some(table);
             }
         }
@@ -346,20 +297,12 @@ impl AcpiTable<'_> {
         self.fadt_pointer(36, 132)
     }
 
-    fn fadt_pointer(
-        &self,
-        legacy_offset: usize,
-        extended_offset: usize,
-    ) -> Option<u64> {
-        if &self.signature != b"FACP"
-            || !self.checksum_valid
-        {
+    fn fadt_pointer(&self, legacy_offset: usize, extended_offset: usize) -> Option<u64> {
+        if &self.signature != b"FACP" || !self.checksum_valid {
             return None;
         }
 
-        if let Some(address) =
-            read_u64(self.bytes, extended_offset)
-        {
+        if let Some(address) = read_u64(self.bytes, extended_offset) {
             if address != 0 {
                 return Some(address);
             }

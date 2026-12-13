@@ -1,12 +1,5 @@
-use crate::firmware::{
-    FirmwareInfo,
-    SMBIOS_GUID,
-    SMBIOS3_GUID,
-};
-use crate::memory_diagnostics::{
-    MemorySnapshot,
-    firmware_bytes,
-};
+use crate::firmware::{FirmwareInfo, SMBIOS3_GUID, SMBIOS_GUID};
+use crate::memory_diagnostics::{firmware_bytes, MemorySnapshot};
 pub struct Smbios<'a> {
     pub major: u8,
     pub minor: u8,
@@ -29,29 +22,24 @@ pub struct SmbiosRecord<'a> {
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_le_bytes(
-        data.get(offset..offset.checked_add(2)?)?
-            .try_into().ok()?
+        data.get(offset..offset.checked_add(2)?)?.try_into().ok()?,
     ))
 }
 
 fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
-        data.get(offset..offset.checked_add(4)?)?
-            .try_into().ok()?
+        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
 }
 
 fn read_u64(data: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(
-        data.get(offset..offset.checked_add(8)?)?
-            .try_into().ok()?
+        data.get(offset..offset.checked_add(8)?)?.try_into().ok()?,
     ))
 }
 
 fn checksum_valid(data: &[u8]) -> bool {
-    data.iter()
-        .fold(0u8, |sum, &byte| sum.wrapping_add(byte))
-        == 0
+    data.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte)) == 0
 }
 
 impl<'a> Smbios<'a> {
@@ -59,22 +47,14 @@ impl<'a> Smbios<'a> {
         firmware: &FirmwareInfo,
         memory: &'a MemorySnapshot<'_>,
     ) -> Option<Self> {
-        if let Some(address) =
-            firmware.find_table(&SMBIOS3_GUID)
-        {
-            if let Some(table) = unsafe {
-                Self::parse_entry(memory, address, true)
-            } {
+        if let Some(address) = firmware.find_table(&SMBIOS3_GUID) {
+            if let Some(table) = unsafe { Self::parse_entry(memory, address, true) } {
                 return Some(table);
             }
         }
 
-        if let Some(address) =
-            firmware.find_table(&SMBIOS_GUID)
-        {
-            return unsafe {
-                Self::parse_entry(memory, address, false)
-            };
+        if let Some(address) = firmware.find_table(&SMBIOS_GUID) {
+            return unsafe { Self::parse_entry(memory, address, false) };
         }
 
         None
@@ -85,19 +65,9 @@ impl<'a> Smbios<'a> {
         address: u64,
         modern: bool,
     ) -> Option<Self> {
-        let minimum_length = if modern {
-            0x18
-        } else {
-            0x1F
-        };
+        let minimum_length = if modern { 0x18 } else { 0x1F };
 
-        let header = unsafe {
-            firmware_bytes(
-                memory,
-                address,
-                minimum_length,
-            )?
-        };
+        let header = unsafe { firmware_bytes(memory, address, minimum_length)? };
 
         let length = if modern {
             if !header.starts_with(b"_SM3_") {
@@ -117,46 +87,35 @@ impl<'a> Smbios<'a> {
             return None;
         }
 
-        let entry = unsafe {
-            firmware_bytes(memory, address, length)?
-        };
+        let entry = unsafe { firmware_bytes(memory, address, length)? };
 
         if !checksum_valid(entry) {
             return None;
         }
 
-        let (major, minor, table_address, size, count) =
-            if modern {
-                (
-                    entry[7],
-                    entry[8],
-                    read_u64(entry, 0x10)?,
-                    read_u32(entry, 0x0C)? as usize,
-                    None,
-                )
-            } else {
-                if &entry[0x10..0x15] != b"_DMI_"
-                    || !checksum_valid(&entry[0x10..0x1F])
-                {
-                    return None;
-                }
+        let (major, minor, table_address, size, count) = if modern {
+            (
+                entry[7],
+                entry[8],
+                read_u64(entry, 0x10)?,
+                read_u32(entry, 0x0C)? as usize,
+                None,
+            )
+        } else {
+            if &entry[0x10..0x15] != b"_DMI_" || !checksum_valid(&entry[0x10..0x1F]) {
+                return None;
+            }
 
-                (
-                    entry[6],
-                    entry[7],
-                    read_u32(entry, 0x18)? as u64,
-                    read_u16(entry, 0x16)? as usize,
-                    Some(read_u16(entry, 0x1C)? as usize),
-                )
-            };
-
-        let table = unsafe {
-            firmware_bytes(
-                memory,
-                table_address,
-                size,
-            )?
+            (
+                entry[6],
+                entry[7],
+                read_u32(entry, 0x18)? as u64,
+                read_u16(entry, 0x16)? as usize,
+                Some(read_u16(entry, 0x1C)? as usize),
+            )
         };
+
+        let table = unsafe { firmware_bytes(memory, table_address, size)? };
 
         let mut result = Self {
             major,
@@ -176,10 +135,7 @@ impl<'a> Smbios<'a> {
     }
 }
 
-fn parse_record(
-    table: &[u8],
-    offset: usize,
-) -> Option<(SmbiosRecord<'_>, usize)> {
+fn parse_record(table: &[u8], offset: usize) -> Option<(SmbiosRecord<'_>, usize)> {
     let remaining = table.get(offset..)?;
 
     if remaining.len() < 4 {
@@ -198,8 +154,7 @@ fn parse_record(
 
     let tail = &remaining[length..];
 
-    let strings_length = tail.windows(2)
-        .position(|pair| pair == [0, 0])?;
+    let strings_length = tail.windows(2).position(|pair| pair == [0, 0])?;
 
     let strings = &tail[..strings_length];
 
@@ -220,10 +175,7 @@ fn parse_record(
 }
 
 impl Smbios<'_> {
-    fn validate(
-        &mut self,
-        expected_count: Option<usize>,
-    ) -> Option<()> {
+    fn validate(&mut self, expected_count: Option<usize>) -> Option<()> {
         let mut offset = 0usize;
         let mut count = 0usize;
 
@@ -234,8 +186,7 @@ impl Smbios<'_> {
                 return Some(());
             }
 
-            let (record, next) =
-                parse_record(self.table, offset)?;
+            let (record, next) = parse_record(self.table, offset)?;
 
             count += 1;
             offset = next;
@@ -253,10 +204,7 @@ impl Smbios<'_> {
         self.table.len()
     }
 
-    pub fn record(
-        &self,
-        index: usize,
-    ) -> Option<SmbiosRecord<'_>> {
+    pub fn record(&self, index: usize) -> Option<SmbiosRecord<'_>> {
         if index >= self.structure_count {
             return None;
         }
@@ -264,8 +212,7 @@ impl Smbios<'_> {
         let mut offset = 0;
 
         for current in 0..=index {
-            let (record, next) =
-                parse_record(self.table, offset)?;
+            let (record, next) = parse_record(self.table, offset)?;
 
             if current == index {
                 return Some(record);
@@ -298,7 +245,8 @@ impl SmbiosRecord<'_> {
             return None;
         }
 
-        let bytes = self.strings
+        let bytes = self
+            .strings
             .split(|&byte| byte == 0)
             .nth(index as usize - 1)?;
 
@@ -317,25 +265,15 @@ impl SmbiosRecord<'_> {
         match self.word(0x0C)? {
             0xFFFF => None,
 
-            0x7FFF => {
-                Some(
-                    ((self.dword(0x1C)? & 0x7FFF_FFFF)
-                        as u64) * 1024
-                )
-            }
+            0x7FFF => Some(((self.dword(0x1C)? & 0x7FFF_FFFF) as u64) * 1024),
 
-            size if size & 0x8000 != 0 => {
-                Some((size & 0x7FFF) as u64)
-            }
+            size if size & 0x8000 != 0 => Some((size & 0x7FFF) as u64),
 
             size => Some(size as u64 * 1024),
         }
     }
 
-    pub fn memory_speed(
-        &self,
-        configured: bool,
-    ) -> Option<u32> {
+    pub fn memory_speed(&self, configured: bool) -> Option<u32> {
         if self.kind != 17 {
             return None;
         }
@@ -350,14 +288,10 @@ impl SmbiosRecord<'_> {
 
         match speed {
             0 => None,
-            0xFFFF => {
-                self.dword(extended_offset)
-                    .filter(|&value| value != 0)
-            }
+            0xFFFF => self.dword(extended_offset).filter(|&value| value != 0),
             value => Some(value as u32),
         }
     }
-
 }
 
 pub fn record_name(kind: u8) -> &'static str {

@@ -32,7 +32,8 @@ impl MadtRecord<'_> {
         Some(u16::from_le_bytes(
             self.bytes
                 .get(offset..offset.checked_add(2)?)?
-                .try_into().ok()?
+                .try_into()
+                .ok()?,
         ))
     }
 
@@ -40,7 +41,8 @@ impl MadtRecord<'_> {
         Some(u32::from_le_bytes(
             self.bytes
                 .get(offset..offset.checked_add(4)?)?
-                .try_into().ok()?
+                .try_into()
+                .ok()?,
         ))
     }
 
@@ -48,15 +50,13 @@ impl MadtRecord<'_> {
         Some(u64::from_le_bytes(
             self.bytes
                 .get(offset..offset.checked_add(8)?)?
-                .try_into().ok()?
+                .try_into()
+                .ok()?,
         ))
     }
 }
 
-fn parse_record(
-    data: &[u8],
-    offset: usize,
-) -> Option<(MadtRecord<'_>, usize)> {
+fn parse_record(data: &[u8], offset: usize) -> Option<(MadtRecord<'_>, usize)> {
     let remaining = data.get(offset..)?;
 
     if remaining.len() < 2 {
@@ -105,13 +105,9 @@ impl<'a> Madt<'a> {
             return None;
         }
 
-        let local_apic_address = u32::from_le_bytes(
-            table.bytes[36..40].try_into().ok()?
-        ) as u64;
+        let local_apic_address = u32::from_le_bytes(table.bytes[36..40].try_into().ok()?) as u64;
 
-        let flags = u32::from_le_bytes(
-            table.bytes[40..44].try_into().ok()?
-        );
+        let flags = u32::from_le_bytes(table.bytes[40..44].try_into().ok()?);
 
         let mut result = Self {
             address: table.address,
@@ -133,8 +129,7 @@ impl<'a> Madt<'a> {
         let mut address_override_seen = false;
 
         while offset < result.records.len() {
-            let (record, next) =
-                parse_record(result.records, offset)?;
+            let (record, next) = parse_record(result.records, offset)?;
 
             match record.kind {
                 0 | 9 => {
@@ -164,8 +159,7 @@ impl<'a> Madt<'a> {
                         return None;
                     }
 
-                    result.local_apic_address =
-                        record.qword(4)?;
+                    result.local_apic_address = record.qword(4)?;
 
                     address_override_seen = true;
                 }
@@ -184,10 +178,7 @@ impl<'a> Madt<'a> {
         self.flags & 1 != 0
     }
 
-    pub fn record(
-        &self,
-        index: usize,
-    ) -> Option<MadtRecord<'_>> {
+    pub fn record(&self, index: usize) -> Option<MadtRecord<'_>> {
         if index >= self.record_count {
             return None;
         }
@@ -195,8 +186,7 @@ impl<'a> Madt<'a> {
         let mut offset = 0usize;
 
         for current in 0..=index {
-            let (record, next) =
-                parse_record(self.records, offset)?;
+            let (record, next) = parse_record(self.records, offset)?;
 
             if current == index {
                 return Some(record);

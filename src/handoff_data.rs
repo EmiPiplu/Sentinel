@@ -5,8 +5,7 @@ pub const MEMORY_MAP_BUFFER_PAGES: usize = 128;
 
 pub const BOOT_BLOCK_PAGES: usize = 256;
 
-pub const BOOT_BLOCK_CAPACITY: usize =
-    BOOT_BLOCK_PAGES * EFI_PAGE_SIZE as usize;
+pub const BOOT_BLOCK_CAPACITY: usize = BOOT_BLOCK_PAGES * EFI_PAGE_SIZE as usize;
 
 pub struct HandoffData {
     pub boot_info_physical: u64,
@@ -20,17 +19,9 @@ pub struct HandoffData {
 
 impl HandoffData {
     pub unsafe fn allocate(boot_services: &BootServices) -> Result<Self, EfiStatus> {
-  
-        let boot_info_physical = boot_services.allocate_pages(
-            EFI_LOADER_DATA,
-            BOOT_BLOCK_PAGES,
-        )?;
+        let boot_info_physical = boot_services.allocate_pages(EFI_LOADER_DATA, BOOT_BLOCK_PAGES)?;
 
-        core::ptr::write_bytes(
-            boot_info_physical as *mut u8,
-            0,
-            BOOT_BLOCK_CAPACITY,
-        );
+        core::ptr::write_bytes(boot_info_physical as *mut u8, 0, BOOT_BLOCK_CAPACITY);
 
         let memory_map_physical =
             boot_services.allocate_pages(EFI_LOADER_DATA, MEMORY_MAP_BUFFER_PAGES)?;

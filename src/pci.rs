@@ -1,10 +1,5 @@
+use crate::uefi::pci_io::{EfiPciIoProtocol, PciIo, PciLocation, PCI_IO_PROTOCOL_GUID};
 use crate::uefi::*;
-use crate::uefi::pci_io::{
-    PciIo,
-    PciLocation,
-    EfiPciIoProtocol,
-    PCI_IO_PROTOCOL_GUID,
-};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -24,9 +19,7 @@ pub struct PciDeviceDescriptor {
 }
 
 const _: () = {
-    assert!(
-        core::mem::size_of::<PciDeviceDescriptor>() == 20
-    );
+    assert!(core::mem::size_of::<PciDeviceDescriptor>() == 20);
 };
 
 pub struct PciDevice {
@@ -35,20 +28,12 @@ pub struct PciDevice {
 }
 
 impl PciDevice {
-    pub fn discover(
-        boot_services: &BootServices,
-        handle: EfiHandle,
-    ) -> Result<Self, EfiStatus> {
+    pub fn discover(boot_services: &BootServices, handle: EfiHandle) -> Result<Self, EfiStatus> {
         let protocol = unsafe {
-            boot_services.handle_protocol::<EfiPciIoProtocol>(
-                handle,
-                &PCI_IO_PROTOCOL_GUID,
-            )?
+            boot_services.handle_protocol::<EfiPciIoProtocol>(handle, &PCI_IO_PROTOCOL_GUID)?
         };
 
-        let pci = unsafe {
-            PciIo::new(protocol)
-        }.ok_or(EFI_LOAD_ERROR)?;
+        let pci = unsafe { PciIo::new(protocol) }.ok_or(EFI_LOAD_ERROR)?;
 
         let location = pci.location()?;
 
@@ -71,8 +56,7 @@ impl PciDevice {
             class: (header[2] >> 24) as u8,
             subclass: (header[2] >> 16) as u8,
 
-            programming_interface:
-                (header[2] >> 8) as u8,
+            programming_interface: (header[2] >> 8) as u8,
 
             revision: header[2] as u8,
 
@@ -81,10 +65,7 @@ impl PciDevice {
             reserved: [0; 3],
         };
 
-        Ok(Self {
-            descriptor,
-            header,
-        })
+        Ok(Self { descriptor, header })
     }
 
     pub fn command(&self) -> u16 {
@@ -108,10 +89,7 @@ impl PciDevice {
             return None;
         }
 
-        Some((
-            self.header[11] as u16,
-            (self.header[11] >> 16) as u16,
-        ))
+        Some((self.header[11] as u16, (self.header[11] >> 16) as u16))
     }
 
     pub fn bridge_buses(&self) -> Option<(u8, u8, u8)> {
@@ -121,11 +99,7 @@ impl PciDevice {
 
         let value = self.header[6];
 
-        Some((
-            value as u8,
-            (value >> 8) as u8,
-            (value >> 16) as u8,
-        ))
+        Some((value as u8, (value >> 8) as u8, (value >> 16) as u8))
     }
 }
 
@@ -210,9 +184,7 @@ impl PciDevice {
                 bar.slots = 2;
                 bar.raw_high = high;
 
-                bar.address =
-                    ((high as u64) << 32)
-                    | ((low & !0xF) as u64);
+                bar.address = ((high as u64) << 32) | ((low & !0xF) as u64);
             }
 
             _ => {}
@@ -222,11 +194,7 @@ impl PciDevice {
     }
 }
 
-pub fn class_name(
-    class: u8,
-    subclass: u8,
-    interface: u8,
-) -> &'static str {
+pub fn class_name(class: u8, subclass: u8, interface: u8) -> &'static str {
     match (class, subclass, interface) {
         (0x01, 0x01, _) => "IDE controller",
         (0x01, 0x04, _) => "RAID controller",

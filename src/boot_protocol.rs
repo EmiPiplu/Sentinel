@@ -16,11 +16,7 @@ pub const TAG_FLAG_REQUIRED: u16 = 1 << 0;
 pub const TAG_VERSION_1: u16 = 1;
 
 use crate::transition::Transition;
-use crate::uefi::{
-    MemoryMap,
-    EfiMemoryDescriptor,
-    EFI_MEMORY_MAPPED_IO_PORT_SPACE,
-};
+use crate::uefi::{EfiMemoryDescriptor, MemoryMap, EFI_MEMORY_MAPPED_IO_PORT_SPACE};
 
 pub const RESERVATION_KERNEL: u32 = 1;
 pub const RESERVATION_PAGE_TABLE: u32 = 2;
@@ -101,16 +97,11 @@ impl ReservationList {
 
         let mut position = self.count;
 
-        while position != 0
-            && self.entries[position - 1].physical_start > start
-        {
+        while position != 0 && self.entries[position - 1].physical_start > start {
             position -= 1;
         }
 
-        self.entries.copy_within(
-            position..self.count,
-            position + 1,
-        );
+        self.entries.copy_within(position..self.count, position + 1);
 
         self.entries[position] = record;
         self.count += 1;
@@ -133,10 +124,10 @@ impl ReservationList {
 
                 if current.physical_start == previous.end()
                     && current.kind == previous.kind
-                    && current.release_condition
-                        == previous.release_condition
+                    && current.release_condition == previous.release_condition
                 {
-                    previous.length = previous.length
+                    previous.length = previous
+                        .length
                         .checked_add(current.length)
                         .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
@@ -154,21 +145,14 @@ impl ReservationList {
     }
 }
 
-fn memory_descriptor_end(
-    descriptor: &EfiMemoryDescriptor,
-    physical_limit: u64,
-) -> Option<u64> {
-    if descriptor.physical_start & 0xFFF != 0
-        || descriptor.number_of_pages == 0
-    {
+fn memory_descriptor_end(descriptor: &EfiMemoryDescriptor, physical_limit: u64) -> Option<u64> {
+    if descriptor.physical_start & 0xFFF != 0 || descriptor.number_of_pages == 0 {
         return None;
     }
 
-    let length = descriptor.number_of_pages
-        .checked_mul(4096)?;
+    let length = descriptor.number_of_pages.checked_mul(4096)?;
 
-    let end = descriptor.physical_start
-        .checked_add(length)?;
+    let end = descriptor.physical_start.checked_add(length)?;
 
     if end > physical_limit {
         return None;
@@ -201,20 +185,20 @@ use crate::stack::KernelStack;
 
 pub const BOOT_STACK_PAYLOAD_SIZE: usize = 32;
 
-use crate::paging::AddressSpace;
 use crate::boot_info::DIRECT_MAP_OFFSET;
 use crate::cpu::CpuFeatures;
 use crate::cpu_state::{read_cr0, read_cr4};
+use crate::paging::AddressSpace;
 
 pub const PAGING_PAYLOAD_SIZE: usize = 40;
 
 pub const PAGING_NX_ENFORCED: u64 = 1 << 0;
 pub const PAGING_WRITE_PROTECT: u64 = 1 << 1;
 
-use crate::memory_types::{Pat, Mtrrs};
+use crate::boot_info::FramebufferInfo;
 use crate::handoff_data::HandoffData;
 use crate::initrd::InitrdImage;
-use crate::boot_info::FramebufferInfo;
+use crate::memory_types::{Mtrrs, Pat};
 use crate::uefi::{EfiStatus, EFI_LOAD_ERROR};
 
 pub const MAPPING_KIND_DIRECT_RAM: u32 = 1;
@@ -256,10 +240,8 @@ impl MappingRecord {
         self.flags == next.flags
             && self.cache_type == next.cache_type
             && self.kind == next.kind
-            && self.physical_start.checked_add(self.length)
-                == Some(next.physical_start)
-            && self.virtual_start.checked_add(self.length)
-                == Some(next.virtual_start)
+            && self.physical_start.checked_add(self.length) == Some(next.physical_start)
+            && self.virtual_start.checked_add(self.length) == Some(next.virtual_start)
             && self.length.checked_add(next.length).is_some()
     }
 }
@@ -272,30 +254,21 @@ fn mapping_kind_at(
     let mut kind = MAPPING_KIND_OTHER;
     let mut boundary = u64::MAX;
 
-    let mut consider = |
-        start: u64,
-        length: u64,
-        candidate: u32,
-    | -> Result<(), EfiStatus> {
+    let mut consider = |start: u64, length: u64, candidate: u32| -> Result<(), EfiStatus> {
         if length == 0 {
             return Ok(());
         }
 
-        let end = start.checked_add(length)
-            .ok_or(EFI_LOAD_ERROR)?;
+        let end = start.checked_add(length).ok_or(EFI_LOAD_ERROR)?;
 
         let start = start & !0xFFF;
 
-        let end = end.checked_add(0xFFF)
-            .ok_or(EFI_LOAD_ERROR)?
-            & !0xFFF;
+        let end = end.checked_add(0xFFF).ok_or(EFI_LOAD_ERROR)? & !0xFFF;
 
         if virtual_address < start {
             boundary = boundary.min(start);
         } else if virtual_address < end {
-            if kind != MAPPING_KIND_OTHER
-                && kind != candidate
-            {
+            if kind != MAPPING_KIND_OTHER && kind != candidate {
                 return Err(EFI_LOAD_ERROR);
             }
 
@@ -355,7 +328,7 @@ pub struct TagHeader {
 }
 
 const _: () = {
-    use core::mem::{size_of, align_of, offset_of};
+    use core::mem::{align_of, offset_of, size_of};
 
     assert!(size_of::<BootHeader>() == 56);
     assert!(align_of::<BootHeader>() == 8);
@@ -397,18 +370,15 @@ pub struct BootBlockWriter<'a> {
 }
 
 fn write_u16(buffer: &mut [u8], offset: usize, value: u16) {
-    buffer[offset..offset + 2]
-        .copy_from_slice(&value.to_le_bytes());
+    buffer[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
-    buffer[offset..offset + 4]
-        .copy_from_slice(&value.to_le_bytes());
+    buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
-    buffer[offset..offset + 8]
-        .copy_from_slice(&value.to_le_bytes());
+    buffer[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
 impl<'a> BootBlockWriter<'a> {
@@ -417,15 +387,11 @@ impl<'a> BootBlockWriter<'a> {
         physical_base: u64,
         virtual_base: u64,
     ) -> Result<Self, BootProtocolError> {
-        if buffer.len() < BOOT_HEADER_SIZE
-            || buffer.len() > MAX_BOOT_BLOCK_SIZE
-        {
+        if buffer.len() < BOOT_HEADER_SIZE || buffer.len() > MAX_BOOT_BLOCK_SIZE {
             return Err(BootProtocolError::InvalidBuffer);
         }
 
-        if physical_base & 0xFFF != 0
-            || virtual_base & 0xFFF != 0
-        {
+        if physical_base & 0xFFF != 0 || virtual_base & 0xFFF != 0 {
             return Err(BootProtocolError::InvalidAddress);
         }
 
@@ -455,25 +421,20 @@ impl<'a> BootBlockWriter<'a> {
         })
     }
 
-    pub fn push_paging(
-        &mut self,
-        address_space: &AddressSpace,
-    ) -> Result<(), BootProtocolError> {
+    pub fn push_paging(&mut self, address_space: &AddressSpace) -> Result<(), BootProtocolError> {
         let root = address_space.pml4_physical_address();
 
         let features = CpuFeatures::detect();
 
-        let physical_bits = features.physical_address_bits
+        let physical_bits = features
+            .physical_address_bits
             .ok_or(BootProtocolError::InvalidTag)?;
 
         if !(32..=52).contains(&physical_bits) {
             return Err(BootProtocolError::InvalidTag);
         }
 
-        if root == 0
-            || root & 0xFFF != 0
-            || root >= (1u64 << physical_bits)
-        {
+        if root == 0 || root & 0xFFF != 0 || root >= (1u64 << physical_bits) {
             return Err(BootProtocolError::InvalidAddress);
         }
 
@@ -512,12 +473,7 @@ impl<'a> BootBlockWriter<'a> {
 
         write_u64(&mut payload, 32, flags);
 
-        self.push_tag(
-            TAG_PAGING,
-            TAG_VERSION_1,
-            TAG_FLAG_REQUIRED,
-            &payload,
-        )
+        self.push_tag(TAG_PAGING, TAG_VERSION_1, TAG_FLAG_REQUIRED, &payload)
     }
 
     pub fn push_reservations(
@@ -545,22 +501,14 @@ impl<'a> BootBlockWriter<'a> {
         // Active page tables.
         unsafe {
             address_space.walk_page_tables(|physical| {
-                list.insert(
-                    physical,
-                    4096,
-                    RESERVATION_PAGE_TABLE,
-                    2,
-                ).map_err(|_| EFI_LOAD_ERROR)
+                list.insert(physical, 4096, RESERVATION_PAGE_TABLE, 2)
+                    .map_err(|_| EFI_LOAD_ERROR)
             })
-        }.map_err(|_| BootProtocolError::InvalidTag)?;
+        }
+        .map_err(|_| BootProtocolError::InvalidTag)?;
 
         // Kernel bootstrap stack.
-        list.insert(
-            stack.physical_start,
-            stack.size(),
-            RESERVATION_STACK,
-            3,
-        )?;
+        list.insert(stack.physical_start, stack.size(), RESERVATION_STACK, 3)?;
 
         // Full boot block allocation.
         list.insert(
@@ -624,48 +572,22 @@ impl<'a> BootBlockWriter<'a> {
 
         list.coalesce()?;
 
-        let mut payload = [
-            0u8;
-            8 + MAX_RESERVATIONS * RESERVATION_STRIDE
-        ];
+        let mut payload = [0u8; 8 + MAX_RESERVATIONS * RESERVATION_STRIDE];
 
         write_u32(&mut payload, 0, list.count as u32);
 
-        write_u32(
-            &mut payload,
-            4,
-            RESERVATION_STRIDE as u32,
-        );
+        write_u32(&mut payload, 4, RESERVATION_STRIDE as u32);
 
-        for (index, record) in list.entries[..list.count]
-            .iter()
-            .enumerate()
-        {
+        for (index, record) in list.entries[..list.count].iter().enumerate() {
             let offset = 8 + index * RESERVATION_STRIDE;
 
-            write_u64(
-                &mut payload,
-                offset,
-                record.physical_start,
-            );
+            write_u64(&mut payload, offset, record.physical_start);
 
-            write_u64(
-                &mut payload,
-                offset + 8,
-                record.length,
-            );
+            write_u64(&mut payload, offset + 8, record.length);
 
-            write_u32(
-                &mut payload,
-                offset + 16,
-                record.kind,
-            );
+            write_u32(&mut payload, offset + 16, record.kind);
 
-            write_u32(
-                &mut payload,
-                offset + 20,
-                record.release_condition,
-            );
+            write_u32(&mut payload, offset + 20, record.release_condition);
         }
 
         self.push_tag(
@@ -691,10 +613,7 @@ impl<'a> BootBlockWriter<'a> {
         let count = map.descriptor_count();
         let stride = map.descriptor_size;
 
-        if count == 0
-            || count > u32::MAX as usize
-            || stride > u32::MAX as usize
-        {
+        if count == 0 || count > u32::MAX as usize || stride > u32::MAX as usize {
             return Err(BootProtocolError::InvalidTag);
         }
 
@@ -702,38 +621,26 @@ impl<'a> BootBlockWriter<'a> {
 
         // Validate the final physical memory ranges.
         for i in 0..count {
-            let a = map.descriptor(i)
-                .ok_or(BootProtocolError::InvalidTag)?;
+            let a = map.descriptor(i).ok_or(BootProtocolError::InvalidTag)?;
 
-            if a.memory_type
-                == EFI_MEMORY_MAPPED_IO_PORT_SPACE
-            {
+            if a.memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
                 continue;
             }
 
-            let a_end = memory_descriptor_end(
-                &a,
-                physical_limit,
-            ).ok_or(BootProtocolError::InvalidTag)?;
+            let a_end =
+                memory_descriptor_end(&a, physical_limit).ok_or(BootProtocolError::InvalidTag)?;
 
             for j in 0..i {
-                let b = map.descriptor(j)
-                    .ok_or(BootProtocolError::InvalidTag)?;
+                let b = map.descriptor(j).ok_or(BootProtocolError::InvalidTag)?;
 
-                if b.memory_type
-                    == EFI_MEMORY_MAPPED_IO_PORT_SPACE
-                {
+                if b.memory_type == EFI_MEMORY_MAPPED_IO_PORT_SPACE {
                     continue;
                 }
 
-                let b_end = memory_descriptor_end(
-                    &b,
-                    physical_limit,
-                ).ok_or(BootProtocolError::InvalidTag)?;
+                let b_end = memory_descriptor_end(&b, physical_limit)
+                    .ok_or(BootProtocolError::InvalidTag)?;
 
-                if a.physical_start < b_end
-                    && b.physical_start < a_end
-                {
+                if a.physical_start < b_end && b.physical_start < a_end {
                     return Err(BootProtocolError::InvalidTag);
                 }
             }
@@ -745,10 +652,7 @@ impl<'a> BootBlockWriter<'a> {
         write_u32(&mut prefix, 4, stride as u32);
         write_u32(&mut prefix, 8, count as u32);
 
-        let descriptors = core::slice::from_raw_parts(
-            map.buffer as *const u8,
-            map.size,
-        );
+        let descriptors = core::slice::from_raw_parts(map.buffer as *const u8, map.size);
 
         let start = self.used;
 
@@ -761,36 +665,25 @@ impl<'a> BootBlockWriter<'a> {
         )?;
 
         // Clear the known padding inside each descriptor.
-        let descriptor_start =
-            start + TAG_HEADER_SIZE + prefix.len();
+        let descriptor_start = start + TAG_HEADER_SIZE + prefix.len();
 
         for index in 0..count {
-            let offset =
-                descriptor_start + index * stride;
+            let offset = descriptor_start + index * stride;
 
-            self.buffer[offset + 4..offset + 8]
-                .fill(0);
+            self.buffer[offset + 4..offset + 8].fill(0);
         }
 
         Ok(())
     }
 
-    pub fn push_kernel_image(
-        &mut self,
-        kernel: &LoadedKernel,
-    ) -> Result<(), BootProtocolError> {
+    pub fn push_kernel_image(&mut self, kernel: &LoadedKernel) -> Result<(), BootProtocolError> {
         let segments = kernel.segments();
 
-        if segments.is_empty()
-            || segments.len() > MAX_LOAD_SEGMENTS
-        {
+        if segments.is_empty() || segments.len() > MAX_LOAD_SEGMENTS {
             return Err(BootProtocolError::InvalidTag);
         }
 
-        let mut payload = [0u8;
-            KERNEL_IMAGE_PREFIX_SIZE
-            + MAX_LOAD_SEGMENTS * KERNEL_SEGMENT_SIZE
-        ];
+        let mut payload = [0u8; KERNEL_IMAGE_PREFIX_SIZE + MAX_LOAD_SEGMENTS * KERNEL_SEGMENT_SIZE];
 
         write_u64(&mut payload, 0, kernel.entry_address);
 
@@ -799,49 +692,23 @@ impl<'a> BootBlockWriter<'a> {
 
         write_u32(&mut payload, 16, segments.len() as u32);
 
-        write_u32(
-            &mut payload,
-            20,
-            KERNEL_SEGMENT_SIZE as u32,
-        );
+        write_u32(&mut payload, 20, KERNEL_SEGMENT_SIZE as u32);
 
         for (index, segment) in segments.iter().enumerate() {
-            let offset = KERNEL_IMAGE_PREFIX_SIZE
-                + index * KERNEL_SEGMENT_SIZE;
+            let offset = KERNEL_IMAGE_PREFIX_SIZE + index * KERNEL_SEGMENT_SIZE;
 
-            write_u64(
-                &mut payload,
-                offset,
-                segment.physical_start,
-            );
+            write_u64(&mut payload, offset, segment.physical_start);
 
-            write_u64(
-                &mut payload,
-                offset + 8,
-                segment.virtual_start,
-            );
+            write_u64(&mut payload, offset + 8, segment.virtual_start);
 
-            write_u64(
-                &mut payload,
-                offset + 16,
-                segment.memory_size,
-            );
+            write_u64(&mut payload, offset + 16, segment.memory_size);
 
-            write_u64(
-                &mut payload,
-                offset + 24,
-                segment.file_size,
-            );
+            write_u64(&mut payload, offset + 24, segment.file_size);
 
-            write_u32(
-                &mut payload,
-                offset + 32,
-                segment.flags,
-            );
+            write_u32(&mut payload, offset + 32, segment.flags);
         }
 
-        let payload_size = KERNEL_IMAGE_PREFIX_SIZE
-            + segments.len() * KERNEL_SEGMENT_SIZE;
+        let payload_size = KERNEL_IMAGE_PREFIX_SIZE + segments.len() * KERNEL_SEGMENT_SIZE;
 
         self.push_tag(
             TAG_KERNEL_IMAGE,
@@ -851,18 +718,14 @@ impl<'a> BootBlockWriter<'a> {
         )
     }
 
-    pub fn push_boot_stack(
-        &mut self,
-        stack: &KernelStack,
-    ) -> Result<(), BootProtocolError> {
+    pub fn push_boot_stack(&mut self, stack: &KernelStack) -> Result<(), BootProtocolError> {
         let length = stack.size();
 
         if length < 64 * 1024
             || length & 0xFFF != 0
             || stack.physical_start & 0xFFF != 0
             || stack.virtual_start & 0xFFF != 0
-            || stack.virtual_start.checked_add(length)
-                != Some(stack.virtual_end)
+            || stack.virtual_start.checked_add(length) != Some(stack.virtual_end)
         {
             return Err(BootProtocolError::InvalidTag);
         }
@@ -874,15 +737,10 @@ impl<'a> BootBlockWriter<'a> {
         write_u64(&mut payload, 16, length);
         write_u64(&mut payload, 24, stack.initial_rsp());
 
-        self.push_tag(
-            TAG_BOOT_STACK,
-            TAG_VERSION_1,
-            TAG_FLAG_REQUIRED,
-            &payload,
-        )
+        self.push_tag(TAG_BOOT_STACK, TAG_VERSION_1, TAG_FLAG_REQUIRED, &payload)
     }
 
-   pub fn push_mappings(
+    pub fn push_mappings(
         &mut self,
         address_space: &AddressSpace,
         kernel: &LoadedKernel,
@@ -895,21 +753,13 @@ impl<'a> BootBlockWriter<'a> {
         physical_bits: u8,
     ) -> Result<(), BootProtocolError> {
         let regions = [
-            (
-                0,
-                1u64 << 47,
-                MAPPING_KIND_TRANSITION,
-            ),
+            (0, 1u64 << 47, MAPPING_KIND_TRANSITION),
             (
                 DIRECT_MAP_OFFSET,
                 address_space.direct_map_size(),
                 MAPPING_KIND_DIRECT_RAM,
             ),
-            (
-                stack.virtual_start,
-                stack.size(),
-                MAPPING_KIND_STACK,
-            ),
+            (stack.virtual_start, stack.size(), MAPPING_KIND_STACK),
             (
                 handoff_data.boot_info_virtual,
                 handoff_data.boot_info_capacity as u64,
@@ -932,88 +782,69 @@ impl<'a> BootBlockWriter<'a> {
             ),
         ];
 
-        let mut records =
-            [MappingRecord::EMPTY; MAX_MAPPING_RECORDS];
+        let mut records = [MappingRecord::EMPTY; MAX_MAPPING_RECORDS];
 
         let mut count = 0usize;
 
         unsafe {
-            address_space.walk_effective_mappings(
-                pat,
-                mtrrs,
-                physical_bits,
-                |mapping| {
-                    let mut offset = 0u64;
+            address_space.walk_effective_mappings(pat, mtrrs, physical_bits, |mapping| {
+                let mut offset = 0u64;
 
-                    while offset < mapping.length {
-                        let virtual_start =
-                            mapping.virtual_start + offset;
+                while offset < mapping.length {
+                    let virtual_start = mapping.virtual_start + offset;
 
-                        let physical_start =
-                            mapping.physical_start + offset;
+                    let physical_start = mapping.physical_start + offset;
 
-                        let (kind, boundary) =
-                            mapping_kind_at(
-                                virtual_start,
-                                kernel,
-                                &regions,
-                            )?;
+                    let (kind, boundary) = mapping_kind_at(virtual_start, kernel, &regions)?;
 
-                        if boundary <= virtual_start {
-                            return Err(EFI_LOAD_ERROR);
-                        }
-
-                        let length = (mapping.length - offset)
-                            .min(boundary - virtual_start);
-
-                        let record = MappingRecord {
-                            physical_start,
-                            virtual_start,
-                            length,
-
-                            flags: mapping.flags,
-                            cache_type: mapping.cache_type,
-                            kind,
-                        };
-
-                        if kind == MAPPING_KIND_OTHER {
-                            return Err(EFI_LOAD_ERROR);
-                        }
-
-                        if kind == MAPPING_KIND_DIRECT_RAM
-                            && physical_start.checked_add(
-                                DIRECT_MAP_OFFSET
-                            ) != Some(virtual_start)
-                        {
-                            return Err(EFI_LOAD_ERROR);
-                        }
-
-                        if kind == MAPPING_KIND_TRANSITION
-                            && physical_start != virtual_start
-                        {
-                            return Err(EFI_LOAD_ERROR);
-                        }
-
-                        if count != 0
-                            && records[count - 1].can_merge(&record)
-                        {
-                            records[count - 1].length += length;
-                        } else {
-                            if count == MAX_MAPPING_RECORDS {
-                                return Err(EFI_LOAD_ERROR);
-                            }
-
-                            records[count] = record;
-                            count += 1;
-                        }
-
-                        offset += length;
+                    if boundary <= virtual_start {
+                        return Err(EFI_LOAD_ERROR);
                     }
 
-                    Ok(())
-                },
-            )
-        }.map_err(|_| BootProtocolError::InvalidTag)?;
+                    let length = (mapping.length - offset).min(boundary - virtual_start);
+
+                    let record = MappingRecord {
+                        physical_start,
+                        virtual_start,
+                        length,
+
+                        flags: mapping.flags,
+                        cache_type: mapping.cache_type,
+                        kind,
+                    };
+
+                    if kind == MAPPING_KIND_OTHER {
+                        return Err(EFI_LOAD_ERROR);
+                    }
+
+                    if kind == MAPPING_KIND_DIRECT_RAM
+                        && physical_start.checked_add(DIRECT_MAP_OFFSET) != Some(virtual_start)
+                    {
+                        return Err(EFI_LOAD_ERROR);
+                    }
+
+                    if kind == MAPPING_KIND_TRANSITION && physical_start != virtual_start {
+                        return Err(EFI_LOAD_ERROR);
+                    }
+
+                    if count != 0 && records[count - 1].can_merge(&record) {
+                        records[count - 1].length += length;
+                    } else {
+                        if count == MAX_MAPPING_RECORDS {
+                            return Err(EFI_LOAD_ERROR);
+                        }
+
+                        records[count] = record;
+                        count += 1;
+                    }
+
+                    offset += length;
+                }
+
+                Ok(())
+            })
+        }
+        .map_err(|_| BootProtocolError::InvalidTag)?;
 
         if count == 0 {
             return Err(BootProtocolError::InvalidTag);
@@ -1022,25 +853,22 @@ impl<'a> BootBlockWriter<'a> {
         for i in 0..count {
             let a = &records[i];
 
-            if a.flags & 1 == 0
-                || a.flags & !0x7 != 0
-                || a.flags & 0x6 == 0x6
-            {
+            if a.flags & 1 == 0 || a.flags & !0x7 != 0 || a.flags & 0x6 == 0x6 {
                 return Err(BootProtocolError::InvalidTag);
             }
 
-            let a_end = a.physical_start
+            let a_end = a
+                .physical_start
                 .checked_add(a.length)
                 .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
             for b in &records[..i] {
-                let b_end = b.physical_start
+                let b_end = b
+                    .physical_start
                     .checked_add(b.length)
                     .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
-                let overlaps =
-                    a.physical_start < b_end
-                    && b.physical_start < a_end;
+                let overlaps = a.physical_start < b_end && b.physical_start < a_end;
 
                 if !overlaps {
                     continue;
@@ -1058,60 +886,26 @@ impl<'a> BootBlockWriter<'a> {
                 }
             }
         }
-        let mut payload = [
-            0u8;
-            8 + MAX_MAPPING_RECORDS * MAPPING_STRIDE
-        ];
+        let mut payload = [0u8; 8 + MAX_MAPPING_RECORDS * MAPPING_STRIDE];
 
         write_u32(&mut payload, 0, count as u32);
 
-        write_u32(
-            &mut payload,
-            4,
-            MAPPING_STRIDE as u32,
-        );
+        write_u32(&mut payload, 4, MAPPING_STRIDE as u32);
 
-        for (index, record) in records[..count]
-            .iter()
-            .enumerate()
-        {
+        for (index, record) in records[..count].iter().enumerate() {
             let offset = 8 + index * MAPPING_STRIDE;
 
-            write_u64(
-                &mut payload,
-                offset,
-                record.physical_start,
-            );
+            write_u64(&mut payload, offset, record.physical_start);
 
-            write_u64(
-                &mut payload,
-                offset + 8,
-                record.virtual_start,
-            );
+            write_u64(&mut payload, offset + 8, record.virtual_start);
 
-            write_u64(
-                &mut payload,
-                offset + 16,
-                record.length,
-            );
+            write_u64(&mut payload, offset + 16, record.length);
 
-            write_u32(
-                &mut payload,
-                offset + 24,
-                record.flags,
-            );
+            write_u32(&mut payload, offset + 24, record.flags);
 
-            write_u32(
-                &mut payload,
-                offset + 28,
-                record.cache_type,
-            );
+            write_u32(&mut payload, offset + 28, record.cache_type);
 
-            write_u32(
-                &mut payload,
-                offset + 32,
-                record.kind,
-            );
+            write_u32(&mut payload, offset + 32, record.kind);
         }
 
         self.push_tag(
@@ -1138,7 +932,8 @@ impl<'a> BootBlockWriter<'a> {
             return Err(BootProtocolError::InvalidFlags);
         }
 
-        let payload_size = first.len()
+        let payload_size = first
+            .len()
             .checked_add(second.len())
             .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
@@ -1146,8 +941,7 @@ impl<'a> BootBlockWriter<'a> {
             .checked_add(payload_size)
             .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
-        let padded_size = align_tag(tag_size)
-            .ok_or(BootProtocolError::ArithmeticOverflow)?;
+        let padded_size = align_tag(tag_size).ok_or(BootProtocolError::ArithmeticOverflow)?;
 
         let start = self.used;
 
@@ -1159,7 +953,8 @@ impl<'a> BootBlockWriter<'a> {
             return Err(BootProtocolError::BufferTooSmall);
         }
 
-        let new_count = self.tag_count
+        let new_count = self
+            .tag_count
             .checked_add(1)
             .ok_or(BootProtocolError::ArithmeticOverflow)?;
 
@@ -1176,11 +971,9 @@ impl<'a> BootBlockWriter<'a> {
 
         let middle = TAG_HEADER_SIZE + first.len();
 
-        tag[TAG_HEADER_SIZE..middle]
-            .copy_from_slice(first);
+        tag[TAG_HEADER_SIZE..middle].copy_from_slice(first);
 
-        tag[middle..tag_size]
-            .copy_from_slice(second);
+        tag[middle..tag_size].copy_from_slice(second);
 
         self.used = end;
         self.tag_count = new_count;
@@ -1195,13 +988,7 @@ impl<'a> BootBlockWriter<'a> {
         flags: u16,
         payload: &[u8],
     ) -> Result<(), BootProtocolError> {
-        self.push_tag_parts(
-            kind,
-            version,
-            flags,
-            payload,
-            &[],
-        )
+        self.push_tag_parts(kind, version, flags, payload, &[])
     }
 
     pub fn used_size(&self) -> usize {
@@ -1224,7 +1011,6 @@ impl<'a> BootBlockWriter<'a> {
 
         &buffer[..self.used]
     }
-
 }
 
 fn align_tag(value: usize) -> Option<usize> {
@@ -1236,65 +1022,42 @@ fn align_tag(value: usize) -> Option<usize> {
 pub fn self_test() -> bool {
     let mut buffer = [0xA5u8; 104];
 
-    let mut writer = match BootBlockWriter::new(
-        &mut buffer,
-        0x0020_0000,
-        0xFFFF_FFFF_9100_0000,
-    ) {
+    let mut writer = match BootBlockWriter::new(&mut buffer, 0x0020_0000, 0xFFFF_FFFF_9100_0000) {
         Ok(writer) => writer,
         Err(_) => return false,
     };
 
-    if writer.used_size() != 56
-        || writer.tag_count() != 0
-    {
+    if writer.used_size() != 56 || writer.tag_count() != 0 {
         return false;
     }
 
     // Synthetic identifiers for testing only.
     // These are not published protocol tags.
 
-    if writer.push_tag(
-        0xFFFF_FFFE,
-        1,
-        0,
-        &[0x11, 0x22, 0x33],
-    ).is_err() {
+    if writer
+        .push_tag(0xFFFF_FFFE, 1, 0, &[0x11, 0x22, 0x33])
+        .is_err()
+    {
         return false;
     }
 
-    if writer.used_size() != 80
-        || writer.tag_count() != 1
-        || writer.remaining_capacity() != 24
-    {
+    if writer.used_size() != 80 || writer.tag_count() != 1 || writer.remaining_capacity() != 24 {
         return false;
     }
 
     // Deliberately attempt to exceed the buffer.
 
-    if writer.push_tag(
-        0xFFFF_FFFD,
-        1,
-        0,
-        &[0u8; 32],
-    ) != Err(BootProtocolError::BufferTooSmall) {
+    if writer.push_tag(0xFFFF_FFFD, 1, 0, &[0u8; 32]) != Err(BootProtocolError::BufferTooSmall) {
         return false;
     }
 
     // The failed operation must not change the state.
 
-    if writer.used_size() != 80
-        || writer.tag_count() != 1
-    {
+    if writer.used_size() != 80 || writer.tag_count() != 1 {
         return false;
     }
 
-    if writer.push_tag(
-        0xFFFF_FFFD,
-        1,
-        0,
-        &[0x44; 8],
-    ).is_err() {
+    if writer.push_tag(0xFFFF_FFFD, 1, 0, &[0x44; 8]).is_err() {
         return false;
     }
 
@@ -1373,11 +1136,7 @@ pub fn write_boot_block(
     memory_map: &MemoryMap,
     transition: &Transition,
 ) -> Result<usize, BootProtocolError> {
-    let mut writer = BootBlockWriter::new(
-        buffer,
-        physical_base,
-        virtual_base,
-    )?;
+    let mut writer = BootBlockWriter::new(buffer, physical_base, virtual_base)?;
 
     writer.push_kernel_image(kernel)?;
     writer.push_boot_stack(stack)?;
@@ -1395,10 +1154,7 @@ pub fn write_boot_block(
     )?;
 
     unsafe {
-        writer.push_memory_map(
-            memory_map,
-            physical_bits,
-        )?;
+        writer.push_memory_map(memory_map, physical_bits)?;
     }
 
     writer.push_reservations(

@@ -6,11 +6,11 @@ pub mod guid;
 pub mod input;
 pub mod loaded_image;
 pub mod memory;
+pub mod pci_io;
 pub mod simple_file_system;
 pub mod status;
 pub mod system_table;
 pub mod types;
-pub mod pci_io;
 
 pub use boot_services::*;
 pub use file::*;

@@ -101,10 +101,7 @@ pub struct EfiBootServices {
 }
 
 const _: () = {
-    assert!(core::mem::offset_of!(
-        EfiBootServices,
-        locate_handle_buffer
-    ) == 312);
+    assert!(core::mem::offset_of!(EfiBootServices, locate_handle_buffer) == 312);
 };
 
 pub struct HandleBuffer<'bs> {
@@ -123,9 +120,7 @@ impl HandleBuffer<'_> {
             return None;
         }
 
-        let handle = unsafe {
-            *self.ptr.add(index)
-        };
+        let handle = unsafe { *self.ptr.add(index) };
 
         if handle.is_null() {
             None
@@ -138,11 +133,7 @@ impl HandleBuffer<'_> {
 impl Drop for HandleBuffer<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            let _ = unsafe {
-                self.boot_services.free_pool(
-                    self.ptr.cast()
-                )
-            };
+            let _ = unsafe { self.boot_services.free_pool(self.ptr.cast()) };
         }
     }
 }
@@ -278,13 +269,9 @@ impl BootServices {
 
         Some(Self { table })
     }
-    pub fn locate_handles(
-        &self,
-        protocol: &EfiGuid,
-    ) -> Result<HandleBuffer<'_>, EfiStatus> {
+    pub fn locate_handles(&self, protocol: &EfiGuid) -> Result<HandleBuffer<'_>, EfiStatus> {
         let mut count = 0usize;
-        let mut buffer: *mut EfiHandle =
-            core::ptr::null_mut();
+        let mut buffer: *mut EfiHandle = core::ptr::null_mut();
 
         let status = unsafe {
             ((*self.table).locate_handle_buffer)(
@@ -306,8 +293,7 @@ impl BootServices {
             count,
         };
 
-        if count > isize::MAX as usize
-            / core::mem::size_of::<EfiHandle>()
+        if count > isize::MAX as usize / core::mem::size_of::<EfiHandle>()
             || (count != 0 && buffer.is_null())
         {
             return Err(EFI_LOAD_ERROR);

@@ -16,50 +16,35 @@ pub struct PcieSegmentDescriptor {
 }
 
 const _: () = {
-    use core::mem::{size_of, align_of, offset_of};
+    use core::mem::{align_of, offset_of, size_of};
 
     assert!(size_of::<PcieSegmentDescriptor>() == 16);
     assert!(align_of::<PcieSegmentDescriptor>() == 8);
 
-    assert!(offset_of!(
-        PcieSegmentDescriptor, segment
-    ) == 8);
+    assert!(offset_of!(PcieSegmentDescriptor, segment) == 8);
 
-    assert!(offset_of!(
-        PcieSegmentDescriptor, reserved
-    ) == 12);
+    assert!(offset_of!(PcieSegmentDescriptor, reserved) == 12);
 };
 
 impl PcieSegmentDescriptor {
     pub fn bus_count(&self) -> u16 {
-        self.end_bus as u16
-            - self.start_bus as u16
-            + 1
+        self.end_bus as u16 - self.start_bus as u16 + 1
     }
 
     pub fn region_start(&self) -> Option<u64> {
-        self.base_address.checked_add(
-            (self.start_bus as u64) << 20
-        )
+        self.base_address.checked_add((self.start_bus as u64) << 20)
     }
 
     pub fn region_end(&self) -> Option<u64> {
-        self.base_address.checked_add(
-            (self.end_bus as u64 + 1) << 20
-        )
+        self.base_address
+            .checked_add((self.end_bus as u64 + 1) << 20)
     }
 
     pub fn region_size(&self) -> u64 {
         (self.bus_count() as u64) << 20
     }
 
-    pub fn config_address(
-        &self,
-        bus: u8,
-        device: u8,
-        function: u8,
-        offset: u16,
-    ) -> Option<u64> {
+    pub fn config_address(&self, bus: u8, device: u8, function: u8, offset: u16) -> Option<u64> {
         if bus < self.start_bus
             || bus > self.end_bus
             || device >= 32
@@ -69,8 +54,7 @@ impl PcieSegmentDescriptor {
             return None;
         }
 
-        let displacement =
-            ((bus as u64) << 20)
+        let displacement = ((bus as u64) << 20)
             | ((device as u64) << 15)
             | ((function as u64) << 12)
             | offset as u64;
@@ -79,21 +63,15 @@ impl PcieSegmentDescriptor {
     }
 }
 
-fn parse_entry(
-    bytes: &[u8],
-) -> Option<PcieSegmentDescriptor> {
+fn parse_entry(bytes: &[u8]) -> Option<PcieSegmentDescriptor> {
     if bytes.len() != MCFG_ENTRY_SIZE {
         return None;
     }
 
     let entry = PcieSegmentDescriptor {
-        base_address: u64::from_le_bytes(
-            bytes[0..8].try_into().ok()?
-        ),
+        base_address: u64::from_le_bytes(bytes[0..8].try_into().ok()?),
 
-        segment: u16::from_le_bytes(
-            bytes[8..10].try_into().ok()?
-        ),
+        segment: u16::from_le_bytes(bytes[8..10].try_into().ok()?),
 
         start_bus: bytes[10],
         end_bus: bytes[11],
@@ -144,12 +122,9 @@ impl<'a> Mcfg<'a> {
             return None;
         }
 
-        let allocation_count =
-            entries.len() / MCFG_ENTRY_SIZE;
+        let allocation_count = entries.len() / MCFG_ENTRY_SIZE;
 
-        if allocation_count == 0
-            || allocation_count > MAX_ALLOCATIONS
-        {
+        if allocation_count == 0 || allocation_count > MAX_ALLOCATIONS {
             return None;
         }
 
@@ -165,11 +140,9 @@ impl<'a> Mcfg<'a> {
             let current = result.allocation(index)?;
 
             for previous_index in 0..index {
-                let previous =
-                    result.allocation(previous_index)?;
+                let previous = result.allocation(previous_index)?;
 
-                let bus_overlap =
-                    current.segment == previous.segment
+                let bus_overlap = current.segment == previous.segment
                     && current.start_bus <= previous.end_bus
                     && previous.start_bus <= current.end_bus;
 
@@ -177,11 +150,8 @@ impl<'a> Mcfg<'a> {
                     return None;
                 }
 
-                let address_overlap =
-                    current.region_start()?
-                        < previous.region_end()?
-                    && previous.region_start()?
-                        < current.region_end()?;
+                let address_overlap = current.region_start()? < previous.region_end()?
+                    && previous.region_start()? < current.region_end()?;
 
                 if address_overlap {
                     return None;
@@ -192,10 +162,7 @@ impl<'a> Mcfg<'a> {
         Some(result)
     }
 
-    pub fn allocation(
-        &self,
-        index: usize,
-    ) -> Option<PcieSegmentDescriptor> {
+    pub fn allocation(&self, index: usize) -> Option<PcieSegmentDescriptor> {
         if index >= self.allocation_count {
             return None;
         }
@@ -205,11 +172,7 @@ impl<'a> Mcfg<'a> {
 
         parse_entry(self.entries.get(start..end)?)
     }
-    pub fn find_segment(
-        &self,
-        segment: u16,
-        bus: u8,
-    ) -> Option<PcieSegmentDescriptor> {
+    pub fn find_segment(&self, segment: u16, bus: u8) -> Option<PcieSegmentDescriptor> {
         for index in 0..self.allocation_count {
             let allocation = self.allocation(index)?;
 
@@ -224,4 +187,3 @@ impl<'a> Mcfg<'a> {
         None
     }
 }
-

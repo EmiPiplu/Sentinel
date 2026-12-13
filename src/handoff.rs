@@ -1,13 +1,13 @@
+use crate::boot_protocol;
 use crate::handoff_data::HandoffData;
 use crate::initrd::InitrdImage;
 use crate::loader::LoadedKernel;
+use crate::memory_types::{Mtrrs, Pat};
 use crate::paging::AddressSpace;
 use crate::stack::KernelStack;
 use crate::uefi::console::Console;
-use core::arch::asm;
-use crate::boot_protocol;
 use crate::uefi::{EFI_LOAD_ERROR, EFI_PAGE_SIZE};
-use crate::memory_types::{Pat, Mtrrs};
+use core::arch::asm;
 
 use crate::boot_info::{BootInfo, FramebufferInfo, BOOT_INFO_VERSION, DIRECT_MAP_OFFSET};
 use crate::uefi::{BootServices, EfiHandle, EfiStatus, EFI_INVALID_PARAMETER};
@@ -45,25 +45,19 @@ pub unsafe fn exit_boot_services_and_jump(
     console.write_line("Getting memory map and exiting UEFI boot services...");
 
     if !USE_V2_TEST_HANDOFF {
-        console.write_line(
-            "Legacy handoff does not support sparse mappings."
-        );
+        console.write_line("Legacy handoff does not support sparse mappings.");
 
         return EFI_LOAD_ERROR;
     }
 
     let buffer = core::slice::from_raw_parts_mut(
-            handoff_data.boot_info_physical as *mut u8,
-            handoff_data.boot_info_capacity,
-        );
-
+        handoff_data.boot_info_physical as *mut u8,
+        handoff_data.boot_info_capacity,
+    );
 
     let mut attempt = 0usize;
 
-    
-
     for attempt in 1..=MAX_EXIT_BOOT_SERVICES_ATTEMPTS {
-        
         let memory_map = match boot_services.get_memory_map_into(
             handoff_data.memory_map_physical as *mut _,
             handoff_data.memory_map_capacity,
@@ -85,7 +79,7 @@ pub unsafe fn exit_boot_services_and_jump(
             halt_forever();
         }
 
-       if boot_protocol::write_boot_block(
+        if boot_protocol::write_boot_block(
             buffer,
             handoff_data.boot_info_physical,
             handoff_data.boot_info_virtual,
@@ -99,58 +93,55 @@ pub unsafe fn exit_boot_services_and_jump(
             mtrrs,
             physical_bits,
             &memory_map,
-            transition
-        ).is_err() {
+            transition,
+        )
+        .is_err()
+        {
             halt_forever()
         }
 
-
         if !USE_V2_TEST_HANDOFF {
- 
             let boot_info_ptr = handoff_data.boot_info_physical as *mut BootInfo;
-                *boot_info_ptr = BootInfo {
-                    boot_info_version: BOOT_INFO_VERSION,
-                    boot_info_size: core::mem::size_of::<BootInfo>(),
+            *boot_info_ptr = BootInfo {
+                boot_info_version: BOOT_INFO_VERSION,
+                boot_info_size: core::mem::size_of::<BootInfo>(),
 
-                    memory_map: handoff_data.memory_map_virtual as *const u8,
-                    memory_map_size: memory_map.size,
-                    memory_map_descriptor_size: memory_map.descriptor_size,
-                    memory_map_descriptor_version: memory_map.descriptor_version,
+                memory_map: handoff_data.memory_map_virtual as *const u8,
+                memory_map_size: memory_map.size,
+                memory_map_descriptor_size: memory_map.descriptor_size,
+                memory_map_descriptor_version: memory_map.descriptor_version,
 
-                    framebuffer,
-                    kernel_physical_start: loaded_kernel.physical_start,
-                    kernel_physical_end: loaded_kernel.physical_end,
-                    kernel_virtual_start: loaded_kernel.virtual_start,
-                    kernel_virtual_end: loaded_kernel.virtual_end,
+                framebuffer,
+                kernel_physical_start: loaded_kernel.physical_start,
+                kernel_physical_end: loaded_kernel.physical_end,
+                kernel_virtual_start: loaded_kernel.virtual_start,
+                kernel_virtual_end: loaded_kernel.virtual_end,
 
-                    rsdp_addr,
+                rsdp_addr,
 
-                    kernel_stack_physical_start: kernel_stack.physical_start,
-                    kernel_stack_physical_end: kernel_stack.physical_end,
-                    kernel_stack_virtual_start: kernel_stack.virtual_start,
-                    kernel_stack_virtual_end: kernel_stack.virtual_end,
+                kernel_stack_physical_start: kernel_stack.physical_start,
+                kernel_stack_physical_end: kernel_stack.physical_end,
+                kernel_stack_virtual_start: kernel_stack.virtual_start,
+                kernel_stack_virtual_end: kernel_stack.virtual_end,
 
-                    pml4_physical_address: address_space.pml4_physical_address(),
-                    direct_map_offset: DIRECT_MAP_OFFSET,
-                    direct_map_size: address_space.direct_map_size(),
+                pml4_physical_address: address_space.pml4_physical_address(),
+                direct_map_offset: DIRECT_MAP_OFFSET,
+                direct_map_size: address_space.direct_map_size(),
 
-                    boot_info_physical_address: handoff_data.boot_info_physical,
-                    boot_info_virtual_address: handoff_data.boot_info_virtual,
+                boot_info_physical_address: handoff_data.boot_info_physical,
+                boot_info_virtual_address: handoff_data.boot_info_virtual,
 
-                    memory_map_physical_address: handoff_data.memory_map_physical,
-                    memory_map_virtual_address: handoff_data.memory_map_virtual,
-                    memory_map_capacity: handoff_data.memory_map_capacity,
+                memory_map_physical_address: handoff_data.memory_map_physical,
+                memory_map_virtual_address: handoff_data.memory_map_virtual,
+                memory_map_capacity: handoff_data.memory_map_capacity,
 
-                    initrd_physical_start: initrd.physical_start,
-                    initrd_physical_end: initrd.physical_end,
-                    initrd_virtual_start: initrd.virtual_start,
-                    initrd_virtual_end: initrd.virtual_end,
-                    initrd_size: initrd.size,
-                };
-            
+                initrd_physical_start: initrd.physical_start,
+                initrd_physical_end: initrd.physical_end,
+                initrd_virtual_start: initrd.virtual_start,
+                initrd_virtual_end: initrd.virtual_end,
+                initrd_size: initrd.size,
+            };
         }
-
-        
 
         let exit_status = boot_services.exit_boot_services(image_handle, memory_map.key);
 
