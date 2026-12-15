@@ -43,6 +43,15 @@ pub unsafe fn load_initrd(
 
     let initrd_size = initrd_file.file_size(boot_services)?;
 
+    const MAX_INITRD_SIZE: usize =
+        16 * 1024 * 1024;
+
+    if initrd_size > MAX_INITRD_SIZE {
+        console.write_line("Initrd exceeds size limit.");
+
+        return Err(EFI_LOAD_ERROR);
+    }
+
     if initrd_size == 0 {
         console.write_line("initrd.img is empty.");
         return Err(EFI_LOAD_ERROR);

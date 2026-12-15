@@ -294,6 +294,36 @@ pub extern "efiapi" fn efi_main(
 
     drop(kernel_buffer);
     drop(kernel_file);
+
+    let initrd =
+        if loaded_kernel.request.wants_tag(
+            boot_protocol::TAG_MODULES
+        ) {
+            match unsafe {
+                initrd::load_initrd(
+                    &boot_services,
+                    &root,
+                    &mut console,
+                )
+            } {
+                Ok(image) => Some(image),
+
+                Err(status) => {
+                    console.write_line(
+                        "Failed to load requested initrd."
+                    );
+
+                    return status;
+                }
+            }
+        } else {
+            console.write_line(
+                "Modules not requested; skipping initrd."
+            );
+
+            None
+        };
+
     drop(root);
 
     console.write_line("Raw ELF file buffer freed.");
@@ -573,6 +603,23 @@ pub extern "efiapi" fn efi_main(
         }
     }
 
+    if let Some(image) = initrd.as_ref() {
+        console.write_line("Mapping initrd...");
+
+        if let Err(status) = unsafe {
+            address_space.map_initrd(
+                &boot_services,
+                image,
+            )
+        } {
+            console.write_line("Initrd mapping failed.");
+
+            return status;
+        }
+
+        console.write_line("Initrd mapped.");
+    }
+
     console.write_line("Validating transition address space...");
 
     if let Err(status) = unsafe { address_space.validate_transition_mappings(&transition) } {
@@ -695,6 +742,7 @@ pub extern "efiapi" fn efi_main(
             &pat,
             &mtrrs,
             physical_bits,
+            initrd.as_ref()
         )
     };
 }

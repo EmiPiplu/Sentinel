@@ -640,7 +640,16 @@ impl AddressSpace {
             initrd.physical_start,
             initrd.capacity as u64,
             ENTRY_PRESENT | ENTRY_NO_EXECUTE,
-        )
+        )?;
+
+        self.protect_direct_aliases(
+            boot_services,
+            initrd.physical_start,
+            initrd.capacity as u64,
+            false,
+        )?;
+
+        Ok(())
     }
 
     pub fn pml4_physical_address(&self) -> u64 {

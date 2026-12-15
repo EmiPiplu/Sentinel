@@ -1,5 +1,6 @@
 use crate::boot_protocol;
 use crate::handoff_data::HandoffData;
+use crate::initrd::InitrdImage;
 use crate::loader::LoadedKernel;
 use crate::memory_types::{Mtrrs, Pat};
 use crate::paging::AddressSpace;
@@ -33,6 +34,7 @@ pub unsafe fn exit_boot_services_and_jump(
     pat: &Pat,
     mtrrs: &Mtrrs,
     physical_bits: u8,
+    initrd: Option<&InitrdImage>,
 ) -> EfiStatus {
     console.write_line("Preparing final boot handoff...");
     console.write_line("Getting memory map and exiting UEFI boot services...");
@@ -78,6 +80,7 @@ pub unsafe fn exit_boot_services_and_jump(
             &memory_map,
             transition,
             framebuffer,
+            initrd
         )
         .is_err()
         {

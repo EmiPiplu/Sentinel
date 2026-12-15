@@ -199,6 +199,7 @@ use crate::boot_info::FramebufferInfo;
 use crate::handoff_data::HandoffData;
 use crate::memory_types::{Mtrrs, Pat};
 use crate::uefi::{EfiStatus, EFI_LOAD_ERROR};
+use crate::initrd::InitrdImage;
 
 pub const MAPPING_KIND_DIRECT_RAM: u32 = 1;
 pub const MAPPING_KIND_KERNEL: u32 = 2;
@@ -483,6 +484,7 @@ impl<'a> BootBlockWriter<'a> {
         address_space: &AddressSpace,
         transition: &Transition,
         framebuffer: Option<&FramebufferInfo>,
+        initrd: Option<&InitrdImage>,
     ) -> Result<(), BootProtocolError> {
         let mut list = ReservationList::new();
 
@@ -550,6 +552,15 @@ impl<'a> BootBlockWriter<'a> {
 
         if let Some(fb) = framebuffer {
             list.insert(fb.physical_base, fb.size as u64, RESERVATION_FRAMEBUFFER, 0)?;
+        }
+
+        if let Some(image) = initrd {
+            list.insert(
+                image.physical_start,
+                image.capacity as u64,
+                RESERVATION_MODULE,
+                5,
+            )?;
         }
 
         list.coalesce()?;
@@ -732,6 +743,7 @@ impl<'a> BootBlockWriter<'a> {
         pat: &Pat,
         mtrrs: &Mtrrs,
         physical_bits: u8,
+        initrd: Option<&InitrdImage>,
     ) -> Result<(), BootProtocolError> {
         let regions = [
             (0, 1u64 << 47, MAPPING_KIND_TRANSITION),
@@ -754,6 +766,14 @@ impl<'a> BootBlockWriter<'a> {
             framebuffer.map_or((0, 0, MAPPING_KIND_FRAMEBUFFER), |fb| {
                 (fb.virtual_base, fb.size as u64, MAPPING_KIND_FRAMEBUFFER)
             }),
+            initrd.map_or(
+                (0, 0, MAPPING_KIND_MODULE),
+                |image| (
+                    image.virtual_start,
+                    image.capacity as u64,
+                    MAPPING_KIND_MODULE,
+                ),
+            ),
         ];
 
         let mut records = [MappingRecord::EMPTY; MAX_MAPPING_RECORDS];
@@ -996,6 +1016,49 @@ impl<'a> BootBlockWriter<'a> {
         self.push_tag(TAG_FRAMEBUFFER, TAG_VERSION_1, flags, &payload)
     }
 
+    pub fn push_initrd(
+        &mut self,
+        image: &InitrdImage,
+        required: bool,
+    ) -> Result<(), BootProtocolError> {
+        const NAME: &[u8] = b"initrd";
+
+        const STRIDE: usize = 40;
+        const NAME_OFFSET: usize = 8 + STRIDE;
+
+        let mut payload = [
+            0u8;
+            NAME_OFFSET + NAME.len()
+        ];
+
+        write_u32(&mut payload, 0, 1);
+        write_u32(&mut payload, 4, STRIDE as u32);
+
+        write_u64(&mut payload, 8, image.physical_start);
+        write_u64(&mut payload, 16, image.virtual_start);
+        write_u64(&mut payload, 24, image.size as u64);
+
+        // Module kind: initrd.
+        write_u32(&mut payload, 32, 1);
+
+        // Module flags remain zero.
+        write_u32(&mut payload, 40, NAME_OFFSET as u32);
+        write_u32(&mut payload, 44, NAME.len() as u32);
+
+        payload[NAME_OFFSET..].copy_from_slice(NAME);
+
+        self.push_tag(
+            TAG_MODULES,
+            TAG_VERSION_1,
+            if required {
+                TAG_FLAG_REQUIRED
+            } else {
+                0
+            },
+            &payload,
+        )
+    }
+
     pub fn used_size(&self) -> usize {
         self.used
     }
@@ -1139,6 +1202,7 @@ pub fn write_boot_block(
     memory_map: &MemoryMap,
     transition: &Transition,
     framebuffer: Option<&FramebufferInfo>,
+    initrd: Option<&InitrdImage>,
 ) -> Result<usize, BootProtocolError> {
     let mut writer = BootBlockWriter::new(buffer, physical_base, virtual_base)?;
 
@@ -1154,6 +1218,7 @@ pub fn write_boot_block(
         pat,
         mtrrs,
         physical_bits,
+        initrd
     )?;
 
     unsafe {
@@ -1167,11 +1232,21 @@ pub fn write_boot_block(
         address_space,
         transition,
         framebuffer,
+        initrd
     )?;
 
     if let Some(fb) = framebuffer {
         writer.push_framebuffer(fb, kernel.request.requires_tag(TAG_FRAMEBUFFER))?;
     } else if kernel.request.requires_tag(TAG_FRAMEBUFFER) {
+        return Err(BootProtocolError::InvalidTag);
+    }
+
+    if let Some(image) = initrd {
+        writer.push_initrd(
+            image,
+            kernel.request.requires_tag(TAG_MODULES),
+        )?;
+    } else if kernel.request.requires_tag(TAG_MODULES) {
         return Err(BootProtocolError::InvalidTag);
     }
 
