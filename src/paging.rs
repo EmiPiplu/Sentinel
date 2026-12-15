@@ -431,7 +431,6 @@ impl AddressSpace {
         kernel: &LoadedKernel,
         stack: &KernelStack,
         handoff_data: &HandoffData,
-        initrd: &InitrdImage,
     ) -> Result<(), EfiStatus> {
         for segment in kernel.segments() {
             let writable = segment.flags & ELF_PROGRAM_FLAG_WRITE != 0;
@@ -457,13 +456,6 @@ impl AddressSpace {
             boot_services,
             handoff_data.memory_map_physical,
             handoff_data.memory_map_capacity as u64,
-            false,
-        )?;
-
-        self.protect_direct_aliases(
-            boot_services,
-            initrd.physical_start,
-            initrd.capacity as u64,
             false,
         )?;
 
@@ -700,7 +692,6 @@ impl AddressSpace {
         boot_services: &BootServices,
         memory_map: &MemoryMap,
         physical_bits: u8,
-        framebuffer: &FramebufferInfo,
     ) -> Result<Option<u64>, EfiStatus> {
         if !memory_map.validate_layout() || !(32..=52).contains(&physical_bits) {
             return Err(EFI_LOAD_ERROR);
@@ -711,14 +702,6 @@ impl AddressSpace {
         let map_limit = DIRECT_MAP_SIZE.min(physical_limit);
 
         let mut first_large = None;
-
-        let framebuffer_start = align_down(framebuffer.physical_base, PAGE_SIZE_4K);
-
-        let framebuffer_end = framebuffer
-            .physical_base
-            .checked_add(framebuffer.size as u64)
-            .and_then(|end| crate::uefi::align_up(end, PAGE_SIZE_4K))
-            .ok_or(EFI_LOAD_ERROR)?;
 
         // Validate the descriptors before constructing mappings.
         for i in 0..memory_map.descriptor_count() {
@@ -762,12 +745,6 @@ impl AddressSpace {
 
             if start >= end {
                 continue;
-            }
-
-            // Do not introduce an accidental RAM alias
-            // of the framebuffer.
-            if framebuffer.size != 0 && start < framebuffer_end && framebuffer_start < end {
-                return Err(EFI_LOAD_ERROR);
             }
 
             self.map_direct_range(boot_services, start, end, &mut first_large)?;
@@ -814,31 +791,131 @@ impl AddressSpace {
         &mut self,
         boot_services: &BootServices,
         framebuffer: &mut FramebufferInfo,
+        mtrrs: &Mtrrs,
+        physical_bits: u8,
     ) -> Result<(), EfiStatus> {
-        if framebuffer.physical_base == 0 || framebuffer.size == 0 {
-            return Ok(());
+        let start = align_down(framebuffer.physical_base, PAGE_SIZE_4K);
+
+        let offset = framebuffer.physical_base - start;
+
+        let end = framebuffer
+            .physical_base
+            .checked_add(framebuffer.size as u64)
+            .and_then(|end| crate::uefi::align_up(end, PAGE_SIZE_4K))
+            .ok_or(EFI_LOAD_ERROR)?;
+
+        let length = end - start;
+
+        if !(32..=52).contains(&physical_bits)
+            || end > (1u64 << physical_bits)
+            || length == 0
+            || length > 64 * 1024 * 1024
+        {
+            return Err(EFI_LOAD_ERROR);
         }
 
-        let flags = ENTRY_PRESENT
-            | ENTRY_WRITABLE
-            | ENTRY_NO_EXECUTE
-            | (1 << 3) // PWT
-            | (1 << 4); // PCD
+        let mut physical = start;
 
-        self.map_range_4k(
-            boot_services,
-            FRAMEBUFFER_VIRTUAL_BASE,
-            framebuffer.physical_base,
-            framebuffer.size as u64,
-            flags,
-        )?;
+        while physical < end {
+            let (memory_type, boundary) = mtrrs
+                .type_at(physical, physical_bits)
+                .ok_or(EFI_LOAD_ERROR)?;
 
-        framebuffer.virtual_base = FRAMEBUFFER_VIRTUAL_BASE;
-        framebuffer.base = FRAMEBUFFER_VIRTUAL_BASE as *mut u8;
+            if effective_type(0, memory_type) != Some(0) || boundary <= physical {
+                return Err(EFI_LOAD_ERROR);
+            }
+
+            physical = boundary.min(end);
+        }
+        self.walk_mappings(|mapping| {
+            let mapped_end = mapping
+                .physical_start
+                .checked_add(mapping.length)
+                .ok_or(EFI_LOAD_ERROR)?;
+
+            if start < mapped_end && mapping.physical_start < end {
+                return Err(EFI_LOAD_ERROR);
+            }
+
+            Ok(())
+        })?;
+        let pml4_index = table_index(FRAMEBUFFER_VIRTUAL_BASE, 39);
+
+        let pdpt_index = table_index(FRAMEBUFFER_VIRTUAL_BASE, 30);
+
+        let root_entry = (*self.pml4).entries[pml4_index];
+
+        if root_entry & ENTRY_PRESENT == 0
+            || root_entry & ENTRY_WRITABLE == 0
+            || root_entry & (ENTRY_HUGE_PAGE | ENTRY_USER) != 0
+        {
+            return Err(EFI_LOAD_ERROR);
+        }
+
+        let pdpt = (root_entry & ADDRESS_MASK) as *mut PageTable;
+
+        if pdpt.is_null() || (*pdpt).entries[pdpt_index] != 0 {
+            return Err(EFI_LOAD_ERROR);
+        }
+
+        let pt_count = ((length + PAGE_SIZE_2M - 1) / PAGE_SIZE_2M) as usize;
+
+        let table_pages = 1 + pt_count;
+        let existing_tables = self.validate_page_table_access()?;
+
+        if existing_tables + table_pages as u64 > 217 {
+            return Err(EFI_LOAD_ERROR);
+        }
+        let tables = boot_services.allocate_pages(EFI_LOADER_DATA, table_pages)?;
+
+        let directory = tables as *mut PageTable;
+        for index in 0..table_pages {
+            let address = tables + index as u64 * PAGE_SIZE_4K;
+
+            let accessible = address < DIRECT_MAP_SIZE
+                && self.lookup_mapping(DIRECT_MAP_OFFSET + address)
+                    == Some((address, MAPPING_READ | MAPPING_WRITE));
+
+            let write_back = mtrrs
+                .type_at(address, physical_bits)
+                .map(|(kind, boundary)| kind == 6 && boundary >= address + PAGE_SIZE_4K)
+                .unwrap_or(false);
+
+            if !accessible || !write_back {
+                boot_services.free_pages(tables, table_pages)?;
+
+                return Err(EFI_LOAD_ERROR);
+            }
+        }
+
+        core::ptr::write_bytes(tables as *mut u8, 0, table_pages * PAGE_SIZE_4K as usize);
+        let flags = ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_NO_EXECUTE | (1 << 3) | (1 << 4);
+
+        for index in 0..pt_count {
+            let table_physical = tables + (index as u64 + 1) * PAGE_SIZE_4K;
+
+            let table = table_physical as *mut PageTable;
+
+            (*directory).entries[index] = table_physical | ENTRY_PRESENT | ENTRY_WRITABLE;
+
+            for leaf in 0..ENTRY_COUNT {
+                let physical = start + index as u64 * PAGE_SIZE_2M + leaf as u64 * PAGE_SIZE_4K;
+
+                if physical >= end {
+                    break;
+                }
+
+                (*table).entries[leaf] = physical | flags;
+            }
+        }
+        (*pdpt).entries[pdpt_index] = tables | ENTRY_PRESENT | ENTRY_WRITABLE;
+
+        framebuffer.virtual_base = FRAMEBUFFER_VIRTUAL_BASE + offset;
+
+        framebuffer.base = framebuffer.virtual_base as *mut u8;
 
         Ok(())
     }
-
     pub unsafe fn map_kernel(
         &mut self,
         boot_services: &BootServices,

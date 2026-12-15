@@ -38,10 +38,9 @@ use uefi::input::Keyboard;
 
 use uefi::console::Console;
 use uefi::{
-    BootServices, EfiChar16, EfiGraphicsOutputProtocol, EfiHandle, EfiLoadedImageProtocol,
-    EfiStatus, EfiSystemTable, GraphicsOutput, PoolBuffer, SimpleFileSystem,
-    EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_LOADER_DATA,
-    EFI_LOAD_ERROR, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
+    BootServices, EfiChar16, EfiHandle, EfiLoadedImageProtocol, EfiStatus, EfiSystemTable,
+    PoolBuffer, SimpleFileSystem, EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_LOADER_DATA, EFI_LOAD_ERROR,
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
 };
 
 #[no_mangle]
@@ -293,110 +292,29 @@ pub extern "efiapi" fn efi_main(
         },
     );
 
-    let initrd = match unsafe { initrd::load_initrd(&boot_services, &root, &mut console) } {
-        Ok(initrd) => initrd,
-        Err(status) => {
-            console.write_line("Failed to load initrd.img.");
-
-            return status;
-        }
-    };
-
-    console.write_str("Initrd physical range: ");
-    console.write_u64_hex(initrd.physical_start);
-    console.write_str(" - ");
-    console.write_u64_hex(initrd.physical_end);
-    console.write_line("");
-
-    console.write_str("Initrd virtual range: ");
-    console.write_u64_hex(initrd.virtual_start);
-    console.write_str(" - ");
-    console.write_u64_hex(initrd.virtual_end);
-    console.write_line("");
-
-    console.write_str("Initrd usable size: ");
-    console.write_u64_dec(initrd.size as u64);
-    console.write_line(" bytes.");
-
-    // Release all temporary filesystem resources
-    // while UEFI boot services are still available.
-
     drop(kernel_buffer);
     drop(kernel_file);
     drop(root);
 
     console.write_line("Raw ELF file buffer freed.");
 
-    console.write_line("Locating Graphics Output Protocol...");
+    let request = &loaded_kernel.request;
 
-    let graphics_protocol = match unsafe {
-        boot_services
-            .locate_protocol::<EfiGraphicsOutputProtocol>(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID)
-    } {
-        Ok(protocol) => protocol,
-        Err(status) => {
-            console.write_line("Failed to locate Graphics Output Protocol.");
+    let mut framebuffer = if request.wants_tag(boot_protocol::TAG_FRAMEBUFFER) {
+        console.write_line("Framebuffer requested.");
 
-            return status;
-        }
+        unsafe { uefi::discover_framebuffer(&boot_services) }
+    } else {
+        console.write_line("Framebuffer not requested; skipping GOP.");
+
+        None
     };
 
-    let graphics_output = match unsafe { GraphicsOutput::new(graphics_protocol) } {
-        Some(graphics_output) => graphics_output,
-        None => {
-            console.write_line("Graphics Output Protocol pointer was null.");
+    if framebuffer.is_none() && request.requires_tag(boot_protocol::TAG_FRAMEBUFFER) {
+        console.write_line("Required framebuffer unavailable.");
 
-            return EFI_LOAD_ERROR;
-        }
-    };
-
-    let mut framebuffer = match unsafe { graphics_output.framebuffer_info() } {
-        Some(framebuffer) => framebuffer,
-        None => {
-            console.write_line("Failed to get framebuffer information.");
-
-            return EFI_LOAD_ERROR;
-        }
-    };
-
-    console.write_line("Framebuffer information discovered.");
-
-    console.write_str("Framebuffer base: ");
-    console.write_u64_hex(framebuffer.base as u64);
-    console.write_line("");
-
-    console.write_str("Framebuffer size: ");
-    console.write_u64_dec(framebuffer.size as u64);
-    console.write_line(" bytes");
-
-    console.write_str("Resolution: ");
-    console.write_u64_dec(framebuffer.width as u64);
-    console.write_str("x");
-    console.write_u64_dec(framebuffer.height as u64);
-    console.write_line("");
-
-    console.write_str("Pixels per scan line: ");
-    console.write_u64_dec(framebuffer.pixels_per_scan_line as u64);
-    console.write_line("");
-
-    console.write_str("Pixel format: ");
-    console.write_u64_dec(framebuffer.pixel_format as u64);
-    console.write_line("");
-
-    console.write_line("Finding ACPI RSDP...");
-
-    let acpi_rsdp_address = match unsafe { acpi::find_rsdp(system_table) } {
-        Some(address) => address,
-        None => {
-            console.write_line("Failed to find ACPI RSDP.");
-
-            return EFI_LOAD_ERROR;
-        }
-    };
-
-    console.write_str("ACPI RSDP found at ");
-    console.write_u64_hex(acpi_rsdp_address);
-    console.write_line("");
+        return EFI_LOAD_ERROR;
+    }
 
     console.write_line("Checking paging protection support...");
 
@@ -455,10 +373,20 @@ pub extern "efiapi" fn efi_main(
 
     memory_types::dump(&mut console, &pat, &mtrrs);
 
-    if pat.memory_type(0) != Some(6) || pat.memory_type(3) != Some(0) {
+    if pat.memory_type(0) != Some(6) {
         console.write_line("Unsupported bootstrap PAT layout.");
 
         return EFI_LOAD_ERROR;
+    }
+
+    if framebuffer.is_some() && pat.memory_type(3) != Some(0) {
+        console.write_line("Framebuffer cache configuration unsupported.");
+
+        if request.requires_tag(boot_protocol::TAG_FRAMEBUFFER) {
+            return EFI_LOAD_ERROR;
+        }
+
+        framebuffer = None;
     }
 
     if memory_types::global_cache_disabled() {
@@ -555,13 +483,8 @@ pub extern "efiapi" fn efi_main(
 
     console.write_line("Constructing sparse direct map...");
 
-    let first_large = match unsafe {
-        address_space.map_direct_physical_memory(
-            &boot_services,
-            &preliminary_map,
-            physical_bits,
-            &framebuffer,
-        )
+    let _ = match unsafe {
+        address_space.map_direct_physical_memory(&boot_services, &preliminary_map, physical_bits)
     } {
         Ok(first_large) => first_large,
 
@@ -590,24 +513,6 @@ pub extern "efiapi" fn efi_main(
         return status;
     }
 
-    console.write_line("Mapping framebuffer high...");
-
-    if let Err(status) =
-        unsafe { address_space.map_framebuffer_high(&boot_services, &mut framebuffer) }
-    {
-        console.write_line("Failed to map framebuffer high.");
-
-        return status;
-    }
-
-    console.write_line("Mapping initrd high...");
-
-    if let Err(status) = unsafe { address_space.map_initrd(&boot_services, &initrd) } {
-        console.write_line("Failed to map initrd.");
-
-        return status;
-    }
-
     console.write_line("Protecting boot memory aliases...");
 
     if let Err(status) = unsafe {
@@ -616,7 +521,6 @@ pub extern "efiapi" fn efi_main(
             &loaded_kernel,
             &kernel_stack,
             &handoff_data,
-            &initrd,
         )
     } {
         console.write_line("Failed to protect boot aliases.");
@@ -652,6 +556,22 @@ pub extern "efiapi" fn efi_main(
     }
 
     console.write_line("Transition mappings complete.");
+
+    if let Some(fb) = framebuffer.as_mut() {
+        if let Err(status) =
+            unsafe { address_space.map_framebuffer_high(&boot_services, fb, &mtrrs, physical_bits) }
+        {
+            console.write_line("Framebuffer mapping unavailable.");
+
+            if request.requires_tag(boot_protocol::TAG_FRAMEBUFFER) {
+                return status;
+            }
+
+            framebuffer = None;
+        } else {
+            console.write_line("Framebuffer mapped.");
+        }
+    }
 
     console.write_line("Validating transition address space...");
 
@@ -767,11 +687,9 @@ pub extern "efiapi" fn efi_main(
             &boot_services,
             &mut console,
             &loaded_kernel,
-            framebuffer,
-            acpi_rsdp_address,
+            framebuffer.as_ref(),
             &kernel_stack,
             &handoff_data,
-            &initrd,
             &address_space,
             &transition,
             &pat,

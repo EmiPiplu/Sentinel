@@ -7,7 +7,7 @@ pub const NOTE_DESCRIPTOR_SIZE: usize = 32;
 pub const CORE_TAGS: u64 = 0x7E;
 
 // Only advertise tags we can actually supply.
-const SUPPORTED_TAGS: u64 = CORE_TAGS;
+const SUPPORTED_TAGS: u64 = CORE_TAGS | (1u64 << 7);
 
 const SUPPORTED_FEATURES: u64 = 0;
 

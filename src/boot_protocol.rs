@@ -197,7 +197,6 @@ pub const PAGING_WRITE_PROTECT: u64 = 1 << 1;
 
 use crate::boot_info::FramebufferInfo;
 use crate::handoff_data::HandoffData;
-use crate::initrd::InitrdImage;
 use crate::memory_types::{Mtrrs, Pat};
 use crate::uefi::{EfiStatus, EFI_LOAD_ERROR};
 
@@ -481,10 +480,9 @@ impl<'a> BootBlockWriter<'a> {
         kernel: &LoadedKernel,
         stack: &KernelStack,
         handoff_data: &HandoffData,
-        initrd: &InitrdImage,
-        framebuffer: &FramebufferInfo,
         address_space: &AddressSpace,
         transition: &Transition,
+        framebuffer: Option<&FramebufferInfo>,
     ) -> Result<(), BootProtocolError> {
         let mut list = ReservationList::new();
 
@@ -526,16 +524,6 @@ impl<'a> BootBlockWriter<'a> {
             6,
         )?;
 
-        // Initrd storage, including allocation padding.
-        if initrd.capacity != 0 {
-            list.insert(
-                initrd.physical_start,
-                initrd.capacity as u64,
-                RESERVATION_MODULE,
-                5,
-            )?;
-        }
-
         // Transition executable page.
         list.insert(
             transition.code_start,
@@ -560,14 +548,8 @@ impl<'a> BootBlockWriter<'a> {
             7,
         )?;
 
-        // Framebuffer aperture.
-        if framebuffer.size != 0 {
-            list.insert(
-                framebuffer.physical_base,
-                framebuffer.size as u64,
-                RESERVATION_FRAMEBUFFER,
-                0,
-            )?;
+        if let Some(fb) = framebuffer {
+            list.insert(fb.physical_base, fb.size as u64, RESERVATION_FRAMEBUFFER, 0)?;
         }
 
         list.coalesce()?;
@@ -746,8 +728,7 @@ impl<'a> BootBlockWriter<'a> {
         kernel: &LoadedKernel,
         stack: &KernelStack,
         handoff_data: &HandoffData,
-        initrd: &InitrdImage,
-        framebuffer: &FramebufferInfo,
+        framebuffer: Option<&FramebufferInfo>,
         pat: &Pat,
         mtrrs: &Mtrrs,
         physical_bits: u8,
@@ -770,16 +751,9 @@ impl<'a> BootBlockWriter<'a> {
                 handoff_data.memory_map_capacity as u64,
                 MAPPING_KIND_FIRMWARE,
             ),
-            (
-                initrd.virtual_start,
-                initrd.capacity as u64,
-                MAPPING_KIND_MODULE,
-            ),
-            (
-                framebuffer.virtual_base,
-                framebuffer.size as u64,
-                MAPPING_KIND_FRAMEBUFFER,
-            ),
+            framebuffer.map_or((0, 0, MAPPING_KIND_FRAMEBUFFER), |fb| {
+                (fb.virtual_base, fb.size as u64, MAPPING_KIND_FRAMEBUFFER)
+            }),
         ];
 
         let mut records = [MappingRecord::EMPTY; MAX_MAPPING_RECORDS];
@@ -991,6 +965,37 @@ impl<'a> BootBlockWriter<'a> {
         self.push_tag_parts(kind, version, flags, payload, &[])
     }
 
+    pub fn push_framebuffer(
+        &mut self,
+        fb: &FramebufferInfo,
+        required: bool,
+    ) -> Result<(), BootProtocolError> {
+        let mut payload = [0u8; 64];
+
+        write_u64(&mut payload, 0, fb.physical_base);
+        write_u64(&mut payload, 8, fb.virtual_base);
+        write_u64(&mut payload, 16, fb.size as u64);
+
+        write_u32(&mut payload, 24, fb.width as u32);
+        write_u32(&mut payload, 28, fb.height as u32);
+
+        write_u32(&mut payload, 32, (fb.pixels_per_scan_line * 4) as u32);
+
+        // Protocol format 1: 32-bit colour masks.
+        write_u32(&mut payload, 36, 1);
+
+        write_u32(&mut payload, 40, fb.red_mask);
+        write_u32(&mut payload, 44, fb.green_mask);
+        write_u32(&mut payload, 48, fb.blue_mask);
+        write_u32(&mut payload, 52, fb.reserved_mask);
+
+        write_u32(&mut payload, 56, 4);
+
+        let flags = if required { TAG_FLAG_REQUIRED } else { 0 };
+
+        self.push_tag(TAG_FRAMEBUFFER, TAG_VERSION_1, flags, &payload)
+    }
+
     pub fn used_size(&self) -> usize {
         self.used
     }
@@ -1128,13 +1133,12 @@ pub fn write_boot_block(
     stack: &KernelStack,
     address_space: &AddressSpace,
     handoff_data: &HandoffData,
-    initrd: &InitrdImage,
-    framebuffer: &FramebufferInfo,
     pat: &Pat,
     mtrrs: &Mtrrs,
     physical_bits: u8,
     memory_map: &MemoryMap,
     transition: &Transition,
+    framebuffer: Option<&FramebufferInfo>,
 ) -> Result<usize, BootProtocolError> {
     let mut writer = BootBlockWriter::new(buffer, physical_base, virtual_base)?;
 
@@ -1146,7 +1150,6 @@ pub fn write_boot_block(
         kernel,
         stack,
         handoff_data,
-        initrd,
         framebuffer,
         pat,
         mtrrs,
@@ -1161,11 +1164,16 @@ pub fn write_boot_block(
         kernel,
         stack,
         handoff_data,
-        initrd,
-        framebuffer,
         address_space,
         transition,
+        framebuffer,
     )?;
+
+    if let Some(fb) = framebuffer {
+        writer.push_framebuffer(fb, kernel.request.requires_tag(TAG_FRAMEBUFFER))?;
+    } else if kernel.request.requires_tag(TAG_FRAMEBUFFER) {
+        return Err(BootProtocolError::InvalidTag);
+    }
 
     Ok(writer.finish().len())
 }

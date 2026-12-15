@@ -67,8 +67,6 @@ pub struct BootInfo {
     pub kernel_virtual_start: u64,
     pub kernel_virtual_end: u64,
 
-    pub rsdp_addr: u64,
-
     pub kernel_stack_physical_start: u64,
     pub kernel_stack_physical_end: u64,
     pub kernel_stack_virtual_start: u64,
@@ -84,12 +82,6 @@ pub struct BootInfo {
     pub memory_map_physical_address: u64,
     pub memory_map_virtual_address: u64,
     pub memory_map_capacity: usize,
-
-    pub initrd_physical_start: u64,
-    pub initrd_physical_end: u64,
-    pub initrd_virtual_start: u64,
-    pub initrd_virtual_end: u64,
-    pub initrd_size: usize,
 }
 
 impl BootInfo {
@@ -109,8 +101,6 @@ impl BootInfo {
             kernel_virtual_start: 0,
             kernel_virtual_end: 0,
 
-            rsdp_addr: 0,
-
             kernel_stack_physical_start: 0,
             kernel_stack_physical_end: 0,
             kernel_stack_virtual_start: 0,
@@ -126,12 +116,6 @@ impl BootInfo {
             memory_map_physical_address: 0,
             memory_map_virtual_address: MEMORY_MAP_VIRTUAL_ADDRESS,
             memory_map_capacity: 0,
-
-            initrd_physical_start: 0,
-            initrd_physical_end: 0,
-            initrd_virtual_start: 0,
-            initrd_virtual_end: 0,
-            initrd_size: 0,
         }
     }
 }

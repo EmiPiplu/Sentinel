@@ -75,7 +75,10 @@ impl GraphicsOutput {
 
         let info = (*mode).info;
 
-        if info.is_null() {
+        if info.is_null()
+            || (*mode).size_of_info < core::mem::size_of::<EfiGraphicsOutputModeInformation>()
+            || (*mode).mode >= (*mode).max_mode
+        {
             return None;
         }
 
@@ -112,4 +115,48 @@ impl GraphicsOutput {
             virtual_base: framebuffer_base,
         })
     }
+}
+
+pub unsafe fn discover_framebuffer(boot_services: &super::BootServices) -> Option<FramebufferInfo> {
+    let protocol = boot_services
+        .locate_protocol::<EfiGraphicsOutputProtocol>(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID)
+        .ok()?;
+
+    let graphics = GraphicsOutput::new(protocol)?;
+
+    let mut fb = graphics.framebuffer_info()?;
+
+    match fb.pixel_format {
+        PIXEL_RED_GREEN_BLUE_RESERVED_8_BIT_PER_COLOR => {
+            fb.red_mask = 0x000000FF;
+            fb.green_mask = 0x0000FF00;
+            fb.blue_mask = 0x00FF0000;
+        }
+
+        PIXEL_BLUE_GREEN_RED_RESERVED_8_BIT_PER_COLOR => {
+            fb.red_mask = 0x00FF0000;
+            fb.green_mask = 0x0000FF00;
+            fb.blue_mask = 0x000000FF;
+        }
+
+        _ => return None,
+    }
+
+    fb.reserved_mask = 0xFF000000;
+
+    if fb.width == 0 || fb.height == 0 || fb.pixels_per_scan_line < fb.width {
+        return None;
+    }
+
+    let pitch = fb.pixels_per_scan_line.checked_mul(4)?;
+
+    if pitch > u32::MAX as usize
+        || pitch.checked_mul(fb.height)? > fb.size
+        || fb.physical_base & 3 != 0
+        || fb.physical_base.checked_add(fb.size as u64).is_none()
+    {
+        return None;
+    }
+
+    Some(fb)
 }

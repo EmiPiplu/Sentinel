@@ -14,6 +14,7 @@ use crate::topology::{level_name, CpuTopology};
 use crate::uefi::console::Console;
 use crate::uefi::input::*;
 use crate::uefi::pci_io::{PciLocation, PCI_IO_PROTOCOL_GUID};
+use crate::uefi::EFI_NOT_FOUND;
 use crate::uefi::{BootServices, EfiStatus, EFI_UNSUPPORTED};
 use crate::uefi::{EfiSystemTable, EFI_LOAD_ERROR};
 use crate::virtualisation::{SvmCapabilities, SvmFirmwareState};
