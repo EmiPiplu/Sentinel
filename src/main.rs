@@ -43,6 +43,9 @@ use uefi::{
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
 };
 
+pub const VERBOSE_BOOT: bool = false;
+pub const SHOW_DIAGNOSTICS_MENU: bool = false;
+
 #[no_mangle]
 pub extern "efiapi" fn efi_main(
     image_handle: EfiHandle,
@@ -80,35 +83,43 @@ pub extern "efiapi" fn efi_main(
         return status;
     }
 
-    let keyboard = match unsafe { Keyboard::from_system_table(system_table) } {
-        Some(keyboard) => keyboard,
-
-        None => {
-            console.write_line("Keyboard unavailable.");
-            return EFI_LOAD_ERROR;
-        }
-    };
+    
 
     let cpu_features = cpu::CpuFeatures::detect();
 
-    match diagnostics::run(
-        &mut console,
-        &keyboard,
-        &boot_services,
-        &cpu_features,
-        system_table,
-    ) {
-        Ok(MenuAction::Boot) => {}
+    if SHOW_DIAGNOSTICS_MENU {
 
-        Ok(MenuAction::Exit) => {
-            return EFI_SUCCESS;
+        let keyboard = match unsafe { Keyboard::from_system_table(system_table) } {
+            Some(keyboard) => keyboard,
+
+            None => {
+                console.write_line("Keyboard unavailable.");
+                return EFI_LOAD_ERROR;
+            }
+        };
+
+        match diagnostics::run(
+            &mut console,
+            &keyboard,
+            &boot_services,
+            &cpu_features,
+            system_table,
+        ) {
+            Ok(MenuAction::Boot) => {}
+
+            Ok(MenuAction::Exit) => {
+                return EFI_SUCCESS;
+            }
+
+            Err(status) => {
+                console.write_line("Diagnostics failed.");
+                return status;
+            }
         }
 
-        Err(status) => {
-            console.write_line("Diagnostics failed.");
-            return status;
-        }
     }
+
+    
 
     console.write_line("Finding Loaded Image Protocol from image handle");
 

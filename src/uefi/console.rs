@@ -2,6 +2,7 @@ use super::guid::EfiGuid;
 use super::status::*;
 use super::system_table::EfiSystemTable;
 use super::types::*;
+use crate::VERBOSE_BOOT;
 
 pub type EfiTextReset = unsafe extern "efiapi" fn(
     this: *mut SimpleTextOutputProtocol,
@@ -136,6 +137,11 @@ impl Console {
         self.write_str("\r\n");
     }
     pub fn write_u64_dec(&mut self, mut value: u64) {
+        
+        if  !VERBOSE_BOOT {
+            return;
+        }
+        
         if value == 0 {
             self.write_str("0");
             return;
@@ -166,6 +172,11 @@ impl Console {
         }
     }
     pub fn write_usize_dec(&mut self, mut value: usize) {
+        
+        if  !VERBOSE_BOOT {
+            return;
+        }
+
         if value == 0 {
             self.write_str("0");
             return;
@@ -196,6 +207,11 @@ impl Console {
         }
     }
     pub fn write_u64_hex(&mut self, value: u64) {
+        
+        if  !VERBOSE_BOOT {
+            return;
+        }
+        
         self.write_str("0x");
 
         let mut started = false;
@@ -223,6 +239,11 @@ impl Console {
         }
     }
     pub fn write_str(&mut self, text: &str) {
+
+        if  !VERBOSE_BOOT {
+            return;
+        }
+
         let mut buffer = [0u16; 128];
         let mut index = 0;
 
