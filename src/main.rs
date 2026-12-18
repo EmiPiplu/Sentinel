@@ -32,6 +32,7 @@ mod topology;
 mod transition;
 mod uefi;
 mod virtualisation;
+mod interrupt_topology;
 
 use diagnostics::MenuAction;
 use uefi::input::Keyboard;
@@ -491,6 +492,57 @@ pub extern "efiapi" fn efi_main(
         }
     };
 
+    let physical_bits = match cpu_features.physical_address_bits {
+        Some(bits) => bits,
+
+        None => {
+            console.write_line("Physical address width unavailable.");
+
+            return EFI_LOAD_ERROR;
+        }
+    };
+
+    let mut topology_buffer =
+    [0u8; interrupt_topology::MAX_PAYLOAD_SIZE];
+
+    let topology =
+        if request.wants_tag(
+            boot_protocol::TAG_INTERRUPT_TOPOLOGY
+        ) {
+            match unsafe {
+                interrupt_topology::capture(
+                    system_table,
+                    &boot_services,
+                    physical_bits,
+                    &mut topology_buffer,
+                )
+            } {
+                Ok(length) => {
+                    console.write_line(
+                        "Interrupt topology captured."
+                    );
+
+                    Some(&topology_buffer[..length])
+                }
+
+                Err(status) => {
+                    console.write_line(
+                        "Interrupt topology unavailable."
+                    );
+
+                    if request.requires_tag(
+                        boot_protocol::TAG_INTERRUPT_TOPOLOGY
+                    ) {
+                        return status;
+                    }
+
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
     console.write_line("Obtaining preliminary memory map...");
 
     let preliminary_map = match unsafe {
@@ -512,15 +564,7 @@ pub extern "efiapi" fn efi_main(
     console.write_u64_dec(preliminary_map.descriptor_count() as u64);
     console.write_line("");
 
-    let physical_bits = match cpu_features.physical_address_bits {
-        Some(bits) => bits,
-
-        None => {
-            console.write_line("Physical address width unavailable.");
-
-            return EFI_LOAD_ERROR;
-        }
-    };
+    
 
     console.write_line("Constructing sparse direct map...");
 
@@ -753,7 +797,8 @@ pub extern "efiapi" fn efi_main(
             &pat,
             &mtrrs,
             physical_bits,
-            initrd.as_ref()
+            initrd.as_ref(),
+            topology
         )
     };
 }

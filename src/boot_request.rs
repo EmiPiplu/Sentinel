@@ -10,7 +10,8 @@ pub const CORE_TAGS: u64 = 0x7E;
 const SUPPORTED_TAGS: u64 =
     CORE_TAGS
     | (1u64 << 7)
-    | (1u64 << 8);
+    | (1u64 << 8)
+    | (1u64 << 10);
 
 const SUPPORTED_FEATURES: u64 = 0;
 

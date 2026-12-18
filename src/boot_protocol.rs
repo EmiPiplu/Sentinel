@@ -1203,6 +1203,7 @@ pub fn write_boot_block(
     transition: &Transition,
     framebuffer: Option<&FramebufferInfo>,
     initrd: Option<&InitrdImage>,
+    topology: Option<&[u8]>,
 ) -> Result<usize, BootProtocolError> {
     let mut writer = BootBlockWriter::new(buffer, physical_base, virtual_base)?;
 
@@ -1247,6 +1248,25 @@ pub fn write_boot_block(
             kernel.request.requires_tag(TAG_MODULES),
         )?;
     } else if kernel.request.requires_tag(TAG_MODULES) {
+        return Err(BootProtocolError::InvalidTag);
+    }
+
+    if let Some(payload) = topology {
+        writer.push_tag(
+            TAG_INTERRUPT_TOPOLOGY,
+            TAG_VERSION_1,
+            if kernel.request.requires_tag(
+                TAG_INTERRUPT_TOPOLOGY
+            ) {
+                TAG_FLAG_REQUIRED
+            } else {
+                0
+            },
+            payload,
+        )?;
+    } else if kernel.request.requires_tag(
+        TAG_INTERRUPT_TOPOLOGY
+    ) {
         return Err(BootProtocolError::InvalidTag);
     }
 
