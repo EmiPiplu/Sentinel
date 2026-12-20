@@ -33,6 +33,8 @@ mod topology;
 mod transition;
 mod uefi;
 mod virtualisation;
+mod menu;
+mod pci_interrupts;
 mod interrupt_topology;
 mod pci_capabilities;
 

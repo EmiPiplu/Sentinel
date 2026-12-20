@@ -1,5 +1,5 @@
 use crate::cpu::CpuFeatures;
-
+use crate::menu::{self, MenuState};
 use crate::acpi_diagnostics::{AcpiRoot, AcpiTable};
 use crate::acpi_gas::GenericAddress;
 use crate::cache::CpuCaches;
@@ -22,6 +22,12 @@ use crate::pci_capabilities::{
     capability_name,
     CapabilityStatus,
 };
+use crate::pci_interrupts::*;
+
+use crate::pci_capabilities::{
+    Capability,
+    CapabilityList,
+};
 use crate::uefi::memory::memory_type_name;
 
 use crate::smbios::{memory_kind_name, record_name, Smbios, SmbiosRecord};
@@ -31,18 +37,515 @@ pub enum MenuAction {
     Exit,
 }
 
-fn print_pci_location(console: &mut Console, location: &PciLocation) {
-    console.write_hex_fixed(location.segment as u64, 4);
+fn render_msi(
+    console: &mut Console,
+    info: &MsiInfo,
+) {
+    register_row(
+        console,
+        "Message control",
+        info.control as u64,
+    );
+
+    boolean_row(
+        console,
+        "MSI enabled",
+        info.enabled,
+    );
+
+    boolean_row(
+        console,
+        "64-bit addressing",
+        info.address_64bit,
+    );
+
+    boolean_row(
+        console,
+        "Per-vector masking",
+        info.mask_bits.is_some(),
+    );
+
+    match info.max_messages {
+        Some(count) => decimal_row(
+            console,
+            "Maximum messages",
+            count as u64,
+        ),
+
+        None => console.write_line(
+            "Maximum messages: Reserved encoding"
+        ),
+    }
+
+    match info.configured_messages {
+        Some(count) => decimal_row(
+            console,
+            "Configured messages",
+            count as u64,
+        ),
+
+        None => console.write_line(
+            "Configured messages: Reserved encoding"
+        ),
+    }
+
+    register_row(
+        console,
+        "Message address",
+        info.address,
+    );
+
+    register_row(
+        console,
+        "Message data",
+        info.data as u64,
+    );
+
+    if let Some(mask) = info.mask_bits {
+        register_row(
+            console,
+            "Vector mask",
+            mask as u64,
+        );
+    }
+
+    if let Some(pending) = info.pending_bits {
+        register_row(
+            console,
+            "Pending vectors",
+            pending as u64,
+        );
+    }
+
+    if let (Some(max), Some(configured)) =
+        (info.max_messages, info.configured_messages)
+    {
+        if configured > max {
+            console.write_line(
+                "WARNING: Configured count exceeds maximum"
+            );
+        }
+    }
+}
+
+fn render_msix(
+    console: &mut Console,
+    device: &PciDevice,
+    info: &MsixInfo,
+) {
+    register_row(
+        console,
+        "Message control",
+        info.control as u64,
+    );
+
+    boolean_row(
+        console,
+        "MSI-X enabled",
+        info.enabled,
+    );
+
+    boolean_row(
+        console,
+        "Function masked",
+        info.function_masked,
+    );
+
+    decimal_row(
+        console,
+        "Table entries",
+        info.table_size as u64,
+    );
+
+    console.write_line("");
+
+    decimal_row(
+        console,
+        "Table BAR",
+        info.table.bar as u64,
+    );
+
+    register_row(
+        console,
+        "Table offset",
+        info.table.offset as u64,
+    );
+
+    decimal_row(
+        console,
+        "Table bytes",
+        info.table_bytes() as u64,
+    );
+
+    boolean_row(
+        console,
+        "Table BAR valid",
+        valid_memory_bar(device, info.table.bar),
+    );
+
+    console.write_line("");
+
+    decimal_row(
+        console,
+        "PBA BAR",
+        info.pba.bar as u64,
+    );
+
+    register_row(
+        console,
+        "PBA offset",
+        info.pba.offset as u64,
+    );
+
+    decimal_row(
+        console,
+        "PBA bytes",
+        info.pba_bytes() as u64,
+    );
+
+    boolean_row(
+        console,
+        "PBA BAR valid",
+        valid_memory_bar(device, info.pba.bar),
+    );
+}
+
+fn render_decode_error(
+    console: &mut Console,
+    error: DecodeError,
+) {
+    match error {
+        DecodeError::InvalidCapability => {
+            console.write_line(
+                "Invalid capability descriptor"
+            );
+        }
+
+        DecodeError::ChangedHeader => {
+            console.write_line(
+                "Capability header changed"
+            );
+        }
+
+        DecodeError::OutOfBounds(offset) => {
+            register_row(
+                console,
+                "Out-of-bounds register",
+                offset as u64,
+            );
+        }
+
+        DecodeError::ReadFailed(offset, status) => {
+            register_row(
+                console,
+                "Register read failed",
+                offset as u64,
+            );
+
+            register_row(
+                console,
+                "EFI status",
+                status as u64,
+            );
+        }
+    }
+}
+fn render_interrupt_capability(
+    console: &mut Console,
+    device: &PciDevice,
+    list: &CapabilityList,
+    capability: Capability,
+) {
+    console.write_str("Location: ");
+
+    print_pci_location(
+        console,
+        &device.descriptor.location,
+    );
+
+    register_row(
+        console,
+        "Capability offset",
+        capability.offset as u64,
+    );
+
+    console.write_line("");
+
+    match capability.id {
+        CAP_MSI => {
+            match decode_msi(device, list, capability) {
+                Ok(info) => render_msi(console, &info),
+
+                Err(error) =>
+                    render_decode_error(console, error),
+            }
+        }
+
+        CAP_MSIX => {
+            match decode_msix(device, list, capability) {
+                Ok(info) =>
+                    render_msix(console, device, &info),
+
+                Err(error) =>
+                    render_decode_error(console, error),
+            }
+        }
+
+        _ => console.write_line(
+            "No decoder available"
+        ),
+    }
+}
+
+fn interrupt_capabilities(
+    list: &CapabilityList,
+) -> impl Iterator<Item = &Capability> {
+    list.entries()
+        .iter()
+        .filter(move |entry| {
+            list.status == CapabilityStatus::Complete
+                && matches!(entry.id, CAP_MSI | CAP_MSIX)
+        })
+}
+
+fn pci_device_menu(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+) -> Result<(), EfiStatus> {
+    let mut state = MenuState::new();
+
+    let capabilities = device.capabilities();
+
+	let has_capabilities =
+		device.status() & (1 << 4) != 0;
+
+	let base_count = if has_capabilities {
+		3
+	} else {
+		2
+	};
+
+	let count = base_count
+		+ interrupt_capabilities(&capabilities).count();
+
+    loop {
+        let selection = menu::select(
+            console,
+            keyboard,
+            boot_services,
+            "=== PCI DEVICE ===",
+            count,
+            &mut state,
+            |console| {
+                let d = &device.descriptor;
+
+                write_pci_location(
+                    console,
+                    &d.location,
+                );
+
+                console.write_str("  ");
+
+                console.write_line(class_name(
+                    d.class,
+                    d.subclass,
+                    d.programming_interface,
+                ));
+            },
+            |console, index| {
+							match index {
+								0 => console.write_str("Identification"),
+
+								1 => console.write_str("Resources"),
+
+								2 => console.write_str("Capability inventory"),
+
+								_ => {
+									if let Some(capability) =
+										interrupt_capabilities(&capabilities)
+											.nth(index - base_count)
+									{
+										console.write_str(
+											capability_name(capability.id)
+										);
+
+										console.write_str(" @ 0x");
+
+										console.write_hex_fixed(
+											capability.offset as u64,
+											2,
+										);
+									}
+								}
+							}
+						},
+        )?;
+
+        match selection {
+            None => return Ok(()),
+
+            Some(0) => {
+                page_viewer(
+                    console,
+                    keyboard,
+                    boot_services,
+                    "=== PCI IDENTIFICATION ===",
+                    1,
+                    |console, _| {
+                        render_pci_device(
+                            console,
+                            device,
+                        );
+                    },
+                )?;
+            }
+
+            Some(1) => {
+                page_viewer(
+                    console,
+                    keyboard,
+                    boot_services,
+                    "=== PCI RESOURCES ===",
+                    1,
+                    |console, _| {
+                        render_pci_resources(
+                            console,
+                            device,
+                        );
+                    },
+                )?;
+            }
+
+            Some(2) => {
+                pci_capability_information(
+                    console,
+                    keyboard,
+                    boot_services,
+                    device,
+                )?;
+            }
+
+			Some(index) if index >= base_count => {
+				if let Some(capability) =
+					interrupt_capabilities(&capabilities)
+						.nth(index - base_count)
+				{
+					let capability = *capability;
+
+					page_viewer(
+						console,
+						keyboard,
+						boot_services,
+						capability_name(capability.id),
+						1,
+						|console, _| {
+							render_interrupt_capability(
+								console,
+								device,
+								&capabilities,
+								capability,
+							);
+						},
+					)?;
+				}
+			}
+
+            _ => {}
+        }
+    }
+}
+
+fn pci_capability_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+) -> Result<(), EfiStatus> {
+    let mut page = 0usize;
+
+    loop {
+        console.clear();
+
+        console.write_line(
+            "=== PCI CAPABILITIES ==="
+        );
+
+        console.write_line("");
+
+        let page_count = render_pci_capabilities(
+            console,
+            device,
+            &mut page,
+        ).max(1);
+
+        console.write_line("");
+
+        console.write_line(
+            "[LEFT/RIGHT] Page   [ESC] Back"
+        );
+
+        loop {
+            let key = keyboard.read_key(
+                boot_services
+            )?;
+
+            match key.scan_code {
+                SCAN_ESC => return Ok(()),
+
+                SCAN_LEFT | SCAN_PAGE_UP
+                    if page > 0 =>
+                {
+                    page -= 1;
+                    break;
+                }
+
+                SCAN_RIGHT | SCAN_PAGE_DOWN
+                    if page + 1 < page_count =>
+                {
+                    page += 1;
+                    break;
+                }
+
+                _ => {}
+            }
+        }
+    }
+}
+
+fn write_pci_location(
+    console: &mut Console,
+    location: &PciLocation,
+) {
+    console.write_hex_fixed(
+        location.segment as u64, 4
+    );
+
     console.write_str(":");
 
-    console.write_hex_fixed(location.bus as u64, 2);
+    console.write_hex_fixed(
+        location.bus as u64, 2
+    );
+
     console.write_str(":");
 
-    console.write_hex_fixed(location.device as u64, 2);
+    console.write_hex_fixed(
+        location.device as u64, 2
+    );
+
     console.write_str(".");
 
-    console.write_hex_fixed(location.function as u64, 1);
+    console.write_hex_fixed(
+        location.function as u64, 1
+    );
+}
 
+fn print_pci_location(
+    console: &mut Console,
+    location: &PciLocation,
+) {
+    write_pci_location(console, location);
     console.write_line("");
 }
 
@@ -283,9 +786,9 @@ fn pci_information(
     keyboard: &Keyboard,
     boot_services: &BootServices,
 ) -> Result<(), EfiStatus> {
-    let handles = match boot_services.locate_handles(
-        &PCI_IO_PROTOCOL_GUID
-    ) {
+    let handles = match boot_services
+        .locate_handles(&PCI_IO_PROTOCOL_GUID)
+    {
         Ok(handles) => handles,
 
         Err(EFI_NOT_FOUND) => {
@@ -306,85 +809,87 @@ fn pci_information(
         Err(status) => return Err(status),
     };
 
-    const PAGES_PER_DEVICE: usize = 3;
-
-    let page_count = handles
-        .len()
-        .checked_mul(PAGES_PER_DEVICE)
-        .and_then(|count| count.checked_add(1))
-        .ok_or(EFI_LOAD_ERROR)?;
-
-    let mut page = 0usize;
-    let mut detail_page = 0usize;
+    let mut state = MenuState::new();
 
     loop {
-        console.clear();
+        let selection = menu::select(
+            console,
+            keyboard,
+            boot_services,
+            "=== PCI DEVICES ===",
+            handles.len(),
+            &mut state,
+            |console| {
+                console.write_str("Devices: ");
+                console.write_usize_dec(handles.len());
+                console.write_line("");
+            },
+            |console, index| {
+                let Some(handle) = handles.get(index)
+                else {
+                    console.write_str("Invalid handle");
+                    return;
+                };
 
-        console.write_line("=== PCI DEVICES ===");
-
-        console.write_str("Page ");
-        console.write_usize_dec(page + 1);
-        console.write_str(" / ");
-        console.write_usize_dec(page_count);
-        console.write_line("");
-        console.write_line("");
-
-        let mut detail_count = 1usize;
-
-        if page == 0 {
-            decimal_row(
-                console,
-                "PCI I/O handles",
-                handles.len() as u64,
-            );
-
-            console.write_line("");
-            console.write_line("Enumeration: UEFI PCI I/O");
-            console.write_line("Configuration access: Read only");
-            console.write_line("");
-            console.write_line("Three pages per PCI handle:");
-            console.write_line("  Identification");
-            console.write_line("  Resources");
-            console.write_line("  Capabilities");
-        } else {
-            let index = (page - 1) / PAGES_PER_DEVICE;
-            let view = (page - 1) % PAGES_PER_DEVICE;
-
-            if let Some(handle) = handles.get(index) {
                 match PciDevice::discover(
                     boot_services,
                     handle,
                 ) {
                     Ok(device) => {
-                        match view {
-                            0 => {
-                                render_pci_device(
-                                    console,
-                                    &device,
-                                );
-                            }
+                        let d = &device.descriptor;
 
-                            1 => {
-                                render_pci_resources(
-                                    console,
-                                    &device,
-                                );
-                            }
+                        write_pci_location(
+                            console,
+                            &d.location,
+                        );
 
-                            2 => {
-                                detail_count =
-                                    render_pci_capabilities(
-                                        console,
-                                        &device,
-                                        &mut detail_page,
-                                    );
-                            }
+                        console.write_str("  ");
 
-                            _ => {}
-                        }
+                        console.write_str(class_name(
+                            d.class,
+                            d.subclass,
+                            d.programming_interface,
+                        ));
                     }
 
-                    Err(status) => {
+                    Err(_) => {
+                        console.write_str(
+                            "Unreadable PCI function"
+                        );
+                    }
+                }
+            },
+        )?;
+
+        let Some(index) = selection else {
+            return Ok(());
+        };
+
+        let Some(handle) = handles.get(index) else {
+            continue;
+        };
+
+        match PciDevice::discover(
+            boot_services,
+            handle,
+        ) {
+            Ok(device) => {
+                pci_device_menu(
+                    console,
+                    keyboard,
+                    boot_services,
+                    &device,
+                )?;
+            }
+
+            Err(status) => {
+                page_viewer(
+                    console,
+                    keyboard,
+                    boot_services,
+                    "=== PCI DEVICE ERROR ===",
+                    1,
+                    |console, _| {
                         console.write_line(
                             "Unable to read PCI function."
                         );
@@ -394,59 +899,8 @@ fn pci_information(
                             "EFI status",
                             status as u64,
                         );
-                    }
-                }
-            } else {
-                console.write_line("Invalid PCI handle.");
-            }
-        }
-
-        console.write_line("");
-        console.write_line(
-            "[LEFT/RIGHT] Page   [ESC] Back"
-        );
-
-        if detail_count > 1 {
-            console.write_line(
-                "[UP/DOWN] Capability page"
-            );
-        }
-
-        loop {
-            let key = keyboard.read_key(boot_services)?;
-
-            match key.scan_code {
-                SCAN_LEFT | SCAN_PAGE_UP
-                    if page > 0 =>
-                {
-                    page -= 1;
-                    detail_page = 0;
-                    break;
-                }
-
-                SCAN_RIGHT | SCAN_PAGE_DOWN
-                    if page + 1 < page_count =>
-                {
-                    page += 1;
-                    detail_page = 0;
-                    break;
-                }
-
-                SCAN_UP if detail_page > 0 => {
-                    detail_page -= 1;
-                    break;
-                }
-
-                SCAN_DOWN
-                    if detail_page + 1 < detail_count =>
-                {
-                    detail_page += 1;
-                    break;
-                }
-
-                SCAN_ESC => return Ok(()),
-
-                _ => {}
+                    },
+                )?;
             }
         }
     }
