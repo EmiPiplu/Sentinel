@@ -8,6 +8,7 @@ mod acpi_diagnostics;
 mod acpi_gas;
 mod boot_info;
 mod boot_protocol;
+mod acpi_handoff;
 mod boot_request;
 mod cache;
 mod cpu;
@@ -44,8 +45,8 @@ use uefi::{
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
 };
 
-pub const VERBOSE_BOOT: bool = false;
-pub const SHOW_DIAGNOSTICS_MENU: bool = false;
+pub const VERBOSE_BOOT: bool = true;
+pub const SHOW_DIAGNOSTICS_MENU: bool = true;
 
 #[no_mangle]
 pub extern "efiapi" fn efi_main(
@@ -543,6 +544,44 @@ pub extern "efiapi" fn efi_main(
             None
         };
 
+	let mut acpi_buffer = [
+		0u8;
+		acpi_handoff::MAX_PAYLOAD_SIZE
+	];
+
+	let acpi_root = if request.wants_tag(
+	boot_protocol::TAG_ACPI_ROOT
+	) {
+		match unsafe {
+			acpi_handoff::capture(
+				system_table,
+				&boot_services,
+				physical_bits,
+				&mut acpi_buffer,
+			)
+		} {
+			Ok(length) => {
+				console.write_line("ACPI root captured.");
+
+				Some(&acpi_buffer[..length])
+			}
+
+			Err(status) => {
+				console.write_line("ACPI root unavailable.");
+
+				if request.requires_tag(
+					boot_protocol::TAG_ACPI_ROOT
+				) {
+					return status;
+				}
+
+				None
+			}
+		}
+	} else {
+		None
+	};
+
     console.write_line("Obtaining preliminary memory map...");
 
     let preliminary_map = match unsafe {
@@ -569,7 +608,12 @@ pub extern "efiapi" fn efi_main(
     console.write_line("Constructing sparse direct map...");
 
     let _ = match unsafe {
-        address_space.map_direct_physical_memory(&boot_services, &preliminary_map, physical_bits)
+        address_space.map_direct_physical_memory(
+			&boot_services,
+			&preliminary_map,
+			physical_bits,
+			acpi_root.is_some(),
+		)
     } {
         Ok(first_large) => first_large,
 
@@ -644,7 +688,7 @@ pub extern "efiapi" fn efi_main(
 
     if let Some(fb) = framebuffer.as_mut() {
         if let Err(status) =
-            unsafe { address_space.map_framebuffer_high(&boot_services, fb, &mtrrs, physical_bits) }
+            unsafe { address_space.map_framebuffer_high(&boot_services, fb, &mtrrs, physical_bits, &mut console) }
         {
             console.write_line("Framebuffer mapping unavailable.");
 

@@ -36,6 +36,7 @@ pub unsafe fn exit_boot_services_and_jump(
     physical_bits: u8,
     initrd: Option<&InitrdImage>,
     topology: Option<&[u8]>,
+	acpi_root: Option<&[u8]>,
 ) -> EfiStatus {
     console.write_line("Preparing final boot handoff...");
     console.write_line("Getting memory map and exiting UEFI boot services...");
@@ -83,6 +84,7 @@ pub unsafe fn exit_boot_services_and_jump(
             framebuffer,
             initrd,
             topology,
+			acpi_root
         )
         .is_err()
         {

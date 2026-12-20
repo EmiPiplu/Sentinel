@@ -1204,6 +1204,7 @@ pub fn write_boot_block(
     framebuffer: Option<&FramebufferInfo>,
     initrd: Option<&InitrdImage>,
     topology: Option<&[u8]>,
+	acpi_root: Option<&[u8]>,
 ) -> Result<usize, BootProtocolError> {
     let mut writer = BootBlockWriter::new(buffer, physical_base, virtual_base)?;
 
@@ -1269,6 +1270,21 @@ pub fn write_boot_block(
     ) {
         return Err(BootProtocolError::InvalidTag);
     }
+
+	if let Some(payload) = acpi_root {
+		writer.push_tag(
+			TAG_ACPI_ROOT,
+			TAG_VERSION_1,
+			if kernel.request.requires_tag(TAG_ACPI_ROOT) {
+				TAG_FLAG_REQUIRED
+			} else {
+				0
+			},
+			payload,
+		)?;
+	} else if kernel.request.requires_tag(TAG_ACPI_ROOT) {
+		return Err(BootProtocolError::InvalidTag);
+	}
 
     Ok(writer.finish().len())
 }

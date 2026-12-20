@@ -33,7 +33,10 @@ pub struct Rsdp {
 }
 
 impl Rsdp {
-    unsafe fn read(memory: &MemorySnapshot<'_>, address: u64) -> Option<Self> {
+    pub(crate) unsafe fn read(
+		memory: &MemorySnapshot<'_>,
+		address: u64,
+	) -> Option<Self> {
         let legacy = unsafe { firmware_bytes(memory, address, 20)? };
 
         if &legacy[..8] != b"RSD PTR " {

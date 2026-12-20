@@ -145,8 +145,14 @@ impl Mtrrs {
         (value, end)
     }
 
-    pub fn type_at(&self, physical: u64, physical_bits: u8) -> Option<(u8, u64)> {
-        if !(32..=52).contains(&physical_bits) || !self.enabled() {
+    pub fn type_at(
+        &self,
+        physical: u64,
+        physical_bits: u8,
+    ) -> Option<(u8, u64)> {
+        if !(32..=52).contains(&physical_bits)
+            || !self.enabled()
+        {
             return None;
         }
 
@@ -160,20 +166,21 @@ impl Mtrrs {
             let result = self.fixed_type_at(physical);
 
             return match result.0 {
-                0 | 6 => Some(result),
+                0 | 1 | 4 | 5 | 6 => Some(result),
                 _ => None,
             };
         }
 
         let mut next_boundary = limit;
-        let mut matched_type = None;
+        let mut matched_types = 0u8;
 
         for entry in &self.variable[..self.variable_count] {
             if !entry.enabled() {
                 continue;
             }
 
-            let (start, end, memory_type) = entry.range(physical_bits)?;
+            let (start, end, memory_type) =
+                entry.range(physical_bits)?;
 
             if physical < start {
                 next_boundary = next_boundary.min(start);
@@ -186,23 +193,43 @@ impl Mtrrs {
 
             next_boundary = next_boundary.min(end);
 
-            matched_type = Some(match (matched_type, memory_type) {
-                (None, 0 | 6) => memory_type,
+            if !matches!(memory_type, 0 | 1 | 4 | 5 | 6) {
+                return None;
+            }
 
-                // UC takes precedence over WB.
-                (Some(0), 0 | 6) => 0,
-                (Some(6), 0) => 0,
-
-                (Some(6), 6) => 6,
-
-                _ => return None,
-            });
+            matched_types |= 1u8 << memory_type;
         }
 
-        let memory_type = matched_type.unwrap_or((self.default_type & 0xFF) as u8);
+        let memory_type = if matched_types == 0 {
+
+            // Default memory type.
+            (self.default_type & 0xFF) as u8
+
+        } else if matched_types & 1 != 0 {
+
+            // UC takes precedence.
+            0
+
+        } else if matched_types == ((1 << 4) | (1 << 6)) {
+
+            // WT and WB resolve to WT.
+            4
+
+        } else if matched_types.count_ones() == 1 {
+
+            matched_types.trailing_zeros() as u8
+
+        } else {
+
+            // Undefined overlapping MTRR combination.
+            return None;
+        };
 
         match memory_type {
-            0 | 6 => Some((memory_type, next_boundary)),
+            0 | 1 | 4 | 5 | 6 => {
+                Some((memory_type, next_boundary))
+            }
+
             _ => None,
         }
     }
@@ -324,15 +351,24 @@ impl VariableMtrr {
     }
 }
 
-pub fn effective_type(pat_type: u8, mtrr_type: u8) -> Option<u32> {
+pub fn effective_type(
+    pat_type: u8,
+    mtrr_type: u8,
+) -> Option<u32> {
     match (pat_type, mtrr_type) {
-        // Effective UC.
-        (0, 0 | 6) => Some(0),
+
+        // UC PAT mapping.
+        // Includes AMD's cache-disabled UC-class behaviour.
+        (0, 0 | 1 | 4 | 5 | 6) => Some(0),
+
+        // MTRR-enforced UC.
         (6, 0) => Some(0),
 
         // Effective WB.
         (6, 6) => Some(3),
 
+        // Other caching policies are not yet supported
+        // by our bootstrap mapping implementation.
         _ => None,
     }
 }

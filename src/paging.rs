@@ -9,8 +9,10 @@ use crate::uefi::{
 use crate::uefi::{
     EfiMemoryDescriptor, MemoryMap, EFI_BOOT_SERVICES_CODE, EFI_BOOT_SERVICES_DATA,
     EFI_CONVENTIONAL_MEMORY, EFI_LOADER_CODE, EFI_MEMORY_MAPPED_IO_PORT_SPACE, EFI_MEMORY_RO,
-    EFI_MEMORY_RP, EFI_MEMORY_RUNTIME, EFI_MEMORY_WB, EFI_MEMORY_WP,
+    EFI_MEMORY_RP, EFI_MEMORY_RUNTIME, EFI_MEMORY_WB, EFI_MEMORY_WP, EFI_ACPI_RECLAIM_MEMORY,
+	EFI_ACPI_MEMORY_NVS,
 };
+use crate::uefi::console::Console;
 
 use crate::boot_info::{DIRECT_MAP_OFFSET, FRAMEBUFFER_VIRTUAL_BASE};
 use crate::handoff_data::HandoffData;
@@ -172,6 +174,19 @@ unsafe fn visit_table_pages(
     }
 
     Ok(())
+}
+
+fn is_acpi_map_candidate(
+    descriptor: &EfiMemoryDescriptor,
+) -> bool {
+    matches!(
+        descriptor.memory_type,
+        EFI_ACPI_RECLAIM_MEMORY
+            | EFI_ACPI_MEMORY_NVS
+    )
+    && descriptor.attribute & EFI_MEMORY_WB != 0
+    && descriptor.attribute
+        & (EFI_MEMORY_RP | EFI_MEMORY_RUNTIME) == 0
 }
 
 fn is_direct_map_candidate(descriptor: &EfiMemoryDescriptor) -> bool {
@@ -701,6 +716,7 @@ impl AddressSpace {
         boot_services: &BootServices,
         memory_map: &MemoryMap,
         physical_bits: u8,
+		include_acpi: bool,
     ) -> Result<Option<u64>, EfiStatus> {
         if !memory_map.validate_layout() || !(32..=52).contains(&physical_bits) {
             return Err(EFI_LOAD_ERROR);
@@ -741,9 +757,12 @@ impl AddressSpace {
         for i in 0..memory_map.descriptor_count() {
             let descriptor = memory_map.descriptor(i).ok_or(EFI_LOAD_ERROR)?;
 
-            if !is_direct_map_candidate(&descriptor) {
-                continue;
-            }
+            let acpi = include_acpi
+				&& is_acpi_map_candidate(&descriptor);
+
+			if !is_direct_map_candidate(&descriptor) && !acpi {
+				continue;
+			}
 
             let end = descriptor_end(&descriptor, physical_limit)?;
 
@@ -756,23 +775,35 @@ impl AddressSpace {
                 continue;
             }
 
-            self.map_direct_range(boot_services, start, end, &mut first_large)?;
+			let flags = ENTRY_PRESENT
+			| ENTRY_NO_EXECUTE
+			| if acpi {
+				0
+			} else {
+				ENTRY_WRITABLE
+			};
+
+            self.map_direct_range(
+				boot_services,
+				start,
+				end,
+				&mut first_large,
+				flags,
+			)?;
         }
 
         Ok(first_large)
     }
 
-    unsafe fn map_direct_range(
-        &mut self,
-        boot_services: &BootServices,
-        start: u64,
-        end: u64,
-        first_large: &mut Option<u64>,
-    ) -> Result<(), EfiStatus> {
+	unsafe fn map_direct_range(
+		&mut self,
+		boot_services: &BootServices,
+		start: u64,
+		end: u64,
+		first_large: &mut Option<u64>,
+		flags: u64,
+	) -> Result<(), EfiStatus> {
         let mut physical = start;
-
-        let flags = ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_NO_EXECUTE;
-
         while physical < end {
             let virtual_address = DIRECT_MAP_OFFSET + physical;
 
@@ -802,14 +833,39 @@ impl AddressSpace {
         framebuffer: &mut FramebufferInfo,
         mtrrs: &Mtrrs,
         physical_bits: u8,
+        console: &mut Console,
     ) -> Result<(), EfiStatus> {
+
+        console.write_str("  Framebuffer physical: ");
+        console.write_u64_hex(framebuffer.physical_base);
+        console.write_line("");
+
+        console.write_str("  GOP reported size:    ");
+        console.write_u64_hex(framebuffer.size as u64);
+        console.write_line("");
+
+        let visible_size = framebuffer
+            .pixels_per_scan_line
+            .checked_mul(4)
+            .and_then(|pitch| {
+                pitch.checked_mul(framebuffer.height)
+            })
+            .ok_or(EFI_LOAD_ERROR)?;
+
+        console.write_str("  Visible image size:   ");
+        console.write_u64_hex(visible_size as u64);
+        console.write_line("");
+        
+        if visible_size == 0 || visible_size > framebuffer.size {
+            return Err(EFI_LOAD_ERROR);
+        }
         let start = align_down(framebuffer.physical_base, PAGE_SIZE_4K);
 
         let offset = framebuffer.physical_base - start;
 
         let end = framebuffer
             .physical_base
-            .checked_add(framebuffer.size as u64)
+            .checked_add(visible_size as u64)
             .and_then(|end| crate::uefi::align_up(end, PAGE_SIZE_4K))
             .ok_or(EFI_LOAD_ERROR)?;
 
@@ -826,16 +882,40 @@ impl AddressSpace {
         let mut physical = start;
 
         while physical < end {
-            let (memory_type, boundary) = mtrrs
-                .type_at(physical, physical_bits)
-                .ok_or(EFI_LOAD_ERROR)?;
+            let (memory_type, boundary) =
+                match mtrrs.type_at(physical, physical_bits) {
+                    Some(result) => result,
 
-            if effective_type(0, memory_type) != Some(0) || boundary <= physical {
+                    None => {
+                        console.write_str(
+                            "  Unable to resolve MTRR at: "
+                        );
+
+                        console.write_u64_hex(physical);
+                        console.write_line("");
+
+                        return Err(EFI_LOAD_ERROR);
+                    }
+                };
+
+            console.write_str("  Framebuffer MTRR type: ");
+            console.write_line(
+                crate::memory_types::type_name(memory_type)
+            );
+
+            if effective_type(0, memory_type) != Some(0)
+                || boundary <= physical
+            {
+                console.write_line(
+                    "  Framebuffer cache type rejected."
+                );
+
                 return Err(EFI_LOAD_ERROR);
             }
 
             physical = boundary.min(end);
         }
+
         self.walk_mappings(|mapping| {
             let mapped_end = mapping
                 .physical_start
@@ -843,6 +923,18 @@ impl AddressSpace {
                 .ok_or(EFI_LOAD_ERROR)?;
 
             if start < mapped_end && mapping.physical_start < end {
+                console.write_line(
+                    "  Framebuffer overlaps an existing mapping."
+                );
+
+                console.write_str("  Conflicting physical: ");
+                console.write_u64_hex(mapping.physical_start);
+                console.write_line("");
+
+                console.write_str("  Conflicting virtual:  ");
+                console.write_u64_hex(mapping.virtual_start);
+                console.write_line("");
+
                 return Err(EFI_LOAD_ERROR);
             }
 
@@ -922,6 +1014,8 @@ impl AddressSpace {
         framebuffer.virtual_base = FRAMEBUFFER_VIRTUAL_BASE + offset;
 
         framebuffer.base = framebuffer.virtual_base as *mut u8;
+
+        framebuffer.size = visible_size;
 
         Ok(())
     }
