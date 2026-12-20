@@ -18,7 +18,10 @@ use crate::uefi::EFI_NOT_FOUND;
 use crate::uefi::{BootServices, EfiStatus, EFI_UNSUPPORTED};
 use crate::uefi::{EfiSystemTable, EFI_LOAD_ERROR};
 use crate::virtualisation::{SvmCapabilities, SvmFirmwareState};
-
+use crate::pci_capabilities::{
+    capability_name,
+    CapabilityStatus,
+};
 use crate::uefi::memory::memory_type_name;
 
 use crate::smbios::{memory_kind_name, record_name, Smbios, SmbiosRecord};
@@ -149,12 +152,140 @@ fn render_pci_resources(console: &mut Console, device: &PciDevice) {
     }
 }
 
+fn render_pci_capabilities(
+    console: &mut Console,
+    device: &PciDevice,
+    detail_page: &mut usize,
+) -> usize {
+    const ENTRIES_PER_PAGE: usize = 8;
+
+    console.write_str("Location: ");
+
+    print_pci_location(
+        console,
+        &device.descriptor.location,
+    );
+
+    let list = device.capabilities();
+    let entries = list.entries();
+
+    match list.status {
+        CapabilityStatus::Complete => {
+            console.write_line("Capability list: VALID");
+        }
+
+        CapabilityStatus::NotAdvertised => {
+            console.write_line(
+                "Capability list: Not advertised"
+            );
+        }
+
+        CapabilityStatus::UnsupportedHeader => {
+            console.write_line(
+                "Capability list: Unsupported header"
+            );
+        }
+
+        CapabilityStatus::EmptyAdvertisedList => {
+            console.write_line(
+                "Capability list: Advertised but empty"
+            );
+        }
+
+        CapabilityStatus::InvalidPointer(offset) => {
+            register_row(
+                console,
+                "Invalid capability pointer",
+                offset as u64,
+            );
+        }
+
+        CapabilityStatus::Cycle(offset) => {
+            register_row(
+                console,
+                "Capability list cycle",
+                offset as u64,
+            );
+        }
+
+        CapabilityStatus::InvalidHeader(offset) => {
+            register_row(
+                console,
+                "Invalid capability header",
+                offset as u64,
+            );
+        }
+
+        CapabilityStatus::ReadFailed(offset, status) => {
+            register_row(
+                console,
+                "Read failed at",
+                offset as u64,
+            );
+
+            register_row(
+                console,
+                "EFI status",
+                status as u64,
+            );
+        }
+
+        CapabilityStatus::LimitReached => {
+            console.write_line(
+                "Capability list limit reached"
+            );
+        }
+    }
+
+    decimal_row(
+        console,
+        "Capabilities discovered",
+        entries.len() as u64,
+    );
+
+    let page_count = entries
+        .len()
+        .div_ceil(ENTRIES_PER_PAGE)
+        .max(1);
+
+    *detail_page =
+        (*detail_page).min(page_count - 1);
+
+    console.write_str("Capability page ");
+    console.write_usize_dec(*detail_page + 1);
+    console.write_str(" / ");
+    console.write_usize_dec(page_count);
+    console.write_line("");
+
+    console.write_line("");
+
+    let start = *detail_page * ENTRIES_PER_PAGE;
+
+    let end = (start + ENTRIES_PER_PAGE)
+        .min(entries.len());
+
+    for entry in &entries[start..end] {
+        console.write_str("0x");
+        console.write_hex_fixed(entry.offset as u64, 2);
+
+        console.write_str(" [");
+        console.write_hex_fixed(entry.id as u64, 2);
+        console.write_str("] ");
+
+        console.write_line(capability_name(entry.id));
+    }
+
+    page_count
+}
+
 fn pci_information(
     console: &mut Console,
     keyboard: &Keyboard,
     boot_services: &BootServices,
 ) -> Result<(), EfiStatus> {
-    let handles = match boot_services.locate_handles(&PCI_IO_PROTOCOL_GUID) {
+    let handles = match boot_services.locate_handles(
+        &PCI_IO_PROTOCOL_GUID
+    ) {
         Ok(handles) => handles,
 
         Err(EFI_NOT_FOUND) => {
@@ -165,7 +296,9 @@ fn pci_information(
                 "=== PCI DEVICES ===",
                 1,
                 |console, _| {
-                    console.write_line("No PCI I/O handles found.");
+                    console.write_line(
+                        "No PCI I/O handles found."
+                    );
                 },
             );
         }
@@ -173,58 +306,150 @@ fn pci_information(
         Err(status) => return Err(status),
     };
 
+    const PAGES_PER_DEVICE: usize = 3;
+
     let page_count = handles
         .len()
-        .checked_mul(2)
+        .checked_mul(PAGES_PER_DEVICE)
         .and_then(|count| count.checked_add(1))
         .ok_or(EFI_LOAD_ERROR)?;
 
-    page_viewer(
-        console,
-        keyboard,
-        boot_services,
-        "=== PCI DEVICES ===",
-        page_count,
-        |console, page| {
-            if page == 0 {
-                decimal_row(console, "PCI I/O handles", handles.len() as u64);
+    let mut page = 0usize;
+    let mut detail_page = 0usize;
 
-                console.write_line("");
-                console.write_line("Enumeration: UEFI PCI I/O");
+    loop {
+        console.clear();
 
-                console.write_line("Configuration access: Read only");
+        console.write_line("=== PCI DEVICES ===");
 
-                console.write_line("");
-                console.write_line("Two pages per PCI handle.");
+        console.write_str("Page ");
+        console.write_usize_dec(page + 1);
+        console.write_str(" / ");
+        console.write_usize_dec(page_count);
+        console.write_line("");
+        console.write_line("");
 
-                return;
-            }
+        let mut detail_count = 1usize;
 
-            let index = (page - 1) / 2;
-            let resources = (page - 1) % 2 != 0;
+        if page == 0 {
+            decimal_row(
+                console,
+                "PCI I/O handles",
+                handles.len() as u64,
+            );
 
-            let Some(handle) = handles.get(index) else {
-                console.write_line("Invalid PCI handle.");
-                return;
-            };
+            console.write_line("");
+            console.write_line("Enumeration: UEFI PCI I/O");
+            console.write_line("Configuration access: Read only");
+            console.write_line("");
+            console.write_line("Three pages per PCI handle:");
+            console.write_line("  Identification");
+            console.write_line("  Resources");
+            console.write_line("  Capabilities");
+        } else {
+            let index = (page - 1) / PAGES_PER_DEVICE;
+            let view = (page - 1) % PAGES_PER_DEVICE;
 
-            match PciDevice::discover(boot_services, handle) {
-                Ok(device) => {
-                    if resources {
-                        render_pci_resources(console, &device);
-                    } else {
-                        render_pci_device(console, &device);
+            if let Some(handle) = handles.get(index) {
+                match PciDevice::discover(
+                    boot_services,
+                    handle,
+                ) {
+                    Ok(device) => {
+                        match view {
+                            0 => {
+                                render_pci_device(
+                                    console,
+                                    &device,
+                                );
+                            }
+
+                            1 => {
+                                render_pci_resources(
+                                    console,
+                                    &device,
+                                );
+                            }
+
+                            2 => {
+                                detail_count =
+                                    render_pci_capabilities(
+                                        console,
+                                        &device,
+                                        &mut detail_page,
+                                    );
+                            }
+
+                            _ => {}
+                        }
+                    }
+
+                    Err(status) => {
+                        console.write_line(
+                            "Unable to read PCI function."
+                        );
+
+                        register_row(
+                            console,
+                            "EFI status",
+                            status as u64,
+                        );
                     }
                 }
-
-                Err(status) => {
-                    console.write_line("Unable to read PCI function.");
-
-                    register_row(console, "EFI status", status as u64);
-                }
+            } else {
+                console.write_line("Invalid PCI handle.");
             }
-        },
-    )
+        }
+
+        console.write_line("");
+        console.write_line(
+            "[LEFT/RIGHT] Page   [ESC] Back"
+        );
+
+        if detail_count > 1 {
+            console.write_line(
+                "[UP/DOWN] Capability page"
+            );
+        }
+
+        loop {
+            let key = keyboard.read_key(boot_services)?;
+
+            match key.scan_code {
+                SCAN_LEFT | SCAN_PAGE_UP
+                    if page > 0 =>
+                {
+                    page -= 1;
+                    detail_page = 0;
+                    break;
+                }
+
+                SCAN_RIGHT | SCAN_PAGE_DOWN
+                    if page + 1 < page_count =>
+                {
+                    page += 1;
+                    detail_page = 0;
+                    break;
+                }
+
+                SCAN_UP if detail_page > 0 => {
+                    detail_page -= 1;
+                    break;
+                }
+
+                SCAN_DOWN
+                    if detail_page + 1 < detail_count =>
+                {
+                    detail_page += 1;
+                    break;
+                }
+
+                SCAN_ESC => return Ok(()),
+
+                _ => {}
+            }
+        }
+    }
 }
 
 fn render_gas(console: &mut Console, gas: &GenericAddress) {

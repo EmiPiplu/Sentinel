@@ -1,5 +1,6 @@
 use crate::uefi::pci_io::{EfiPciIoProtocol, PciIo, PciLocation, PCI_IO_PROTOCOL_GUID};
 use crate::uefi::*;
+use crate::pci_capabilities::CapabilityList;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -24,7 +25,10 @@ const _: () = {
 
 pub struct PciDevice {
     pub descriptor: PciDeviceDescriptor,
+
     header: [u32; 16],
+
+    pci: PciIo,
 }
 
 impl PciDevice {
@@ -65,8 +69,34 @@ impl PciDevice {
             reserved: [0; 3],
         };
 
-        Ok(Self { descriptor, header })
+        Ok(Self {
+			descriptor,
+			header,
+			pci,
+		})
     }
+
+	pub fn read_config_dword(
+		&self,
+		offset: u32,
+	) -> Result<u32, EfiStatus> {
+		let mut value = [0u32; 1];
+
+		self.pci.read_dwords(offset, &mut value)?;
+
+		Ok(value[0])
+	}
+
+	pub fn capabilities(&self) -> CapabilityList {
+		let first = self.header[0x34 / 4] as u8;
+
+		CapabilityList::discover(
+			self.status(),
+			self.header_kind(),
+			first,
+			|offset| self.read_config_dword(offset),
+		)
+	}
 
     pub fn command(&self) -> u16 {
         self.header[1] as u16

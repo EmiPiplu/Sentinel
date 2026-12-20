@@ -34,6 +34,7 @@ mod transition;
 mod uefi;
 mod virtualisation;
 mod interrupt_topology;
+mod pci_capabilities;
 
 use diagnostics::MenuAction;
 use uefi::input::Keyboard;
