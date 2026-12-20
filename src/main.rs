@@ -842,7 +842,8 @@ pub extern "efiapi" fn efi_main(
             &mtrrs,
             physical_bits,
             initrd.as_ref(),
-            topology
+            topology,
+			acpi_root
         )
     };
 }
