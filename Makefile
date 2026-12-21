@@ -37,33 +37,47 @@ build:
 	mkdir -p disk/EFI/BOOT
 	cp $(EFI) $(BOOT)
 
-run: build
-	$(QEMU) \
-		-machine q35 \
-		-cpu max \
-		-m 6G \
-		-smp 4 \
-		-bios $(OVMF) \
-		-drive format=raw,file=fat:rw:disk \
-		-serial stdio \
-		-net none \
-		-no-reboot \
-		-no-shutdown
-
 clean:
 	cargo clean
 	rm -f $(BOOT)
 
-.PHONY: run-hardware
+BOOT_DRIVE ?= fat:rw:disk
+BOOT_IMAGE ?= $(TEST_DISKS)/boot.img
+BOOT_IMAGE_SIZE ?= 128M
 
-run-hardware: build $(NVME_DISK) $(USB_DISK)
+MKFS_FAT ?= mkfs.fat
+MCOPY ?= mcopy
+MMD ?= mmd
+
+$(BOOT_IMAGE):
+	mkdir -p $(dir $@)
+	set -eu; \
+	tmp="$@.tmp"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	truncate -s $(BOOT_IMAGE_SIZE) "$$tmp"; \
+	$(MKFS_FAT) -F 32 "$$tmp"; \
+	$(MMD) -i "$$tmp" ::/EFI; \
+	$(MMD) -i "$$tmp" ::/EFI/BOOT; \
+	mv "$$tmp" "$@"
+
+.PHONY: boot-image
+
+boot-image: build $(BOOT_IMAGE)
+	$(MCOPY) -o -i "$(BOOT_IMAGE)" \
+		$(BOOT) ::/EFI/BOOT/BOOTX64.EFI
+	$(MCOPY) -o -i "$(BOOT_IMAGE)" \
+		disk/kernel.elf ::/kernel.elf
+	$(MCOPY) -o -i "$(BOOT_IMAGE)" \
+		disk/initrd.img ::/initrd.img
+
+run: $(NVME_DISK) $(USB_DISK) boot-image
 	$(QEMU) \
 		-machine q35 \
 		-cpu max \
 		-m 6G \
 		-smp 4 \
 		-bios $(OVMF) \
-		-drive format=raw,file=fat:rw:disk \
+		-drive format=raw,file=$(BOOT_IMAGE) \
 		-serial stdio \
 		-device pcie-root-port,id=rp_nvme,bus=pcie.0,addr=0x5,chassis=1,slot=5 \
 		-device pcie-root-port,id=rp_usb,bus=pcie.0,addr=0x6,chassis=2,slot=6 \
@@ -82,3 +96,15 @@ run-hardware: build $(NVME_DISK) $(USB_DISK)
 		-device hda-duplex,bus=hda.0,audiodev=audio0 \
 		-no-reboot \
 		-no-shutdown
+
+REPORT ?= sentinel-report-000.txt
+REPORT_DIR := reports
+
+.PHONY: extract-report
+
+extract-report:
+	mkdir -p "$(REPORT_DIR)"
+	test ! -e "$(REPORT_DIR)/$(REPORT)"
+	$(MCOPY) -i "$(BOOT_IMAGE)" \
+		"::/$(REPORT)" \
+		"$(REPORT_DIR)/$(REPORT)"

@@ -7,10 +7,14 @@ mod acpi;
 mod acpi_diagnostics;
 mod acpi_gas;
 mod boot_info;
+mod crc32;
 mod boot_protocol;
 mod acpi_handoff;
 mod boot_request;
+mod pci_aer;
+mod pci_acs;
 mod cache;
+mod report;
 mod cpu;
 mod cpu_state;
 mod diagnostics;
@@ -34,9 +38,14 @@ mod transition;
 mod uefi;
 mod virtualisation;
 mod menu;
+mod pcie;
 mod pci_interrupts;
 mod interrupt_topology;
 mod pci_capabilities;
+mod pci_extended;
+mod cpio;
+mod pci_ids;
+mod pci_power;
 
 use diagnostics::MenuAction;
 use uefi::input::Keyboard;
@@ -104,12 +113,13 @@ pub extern "efiapi" fn efi_main(
         };
 
         match diagnostics::run(
-            &mut console,
-            &keyboard,
-            &boot_services,
-            &cpu_features,
-            system_table,
-        ) {
+			&mut console,
+			&keyboard,
+			&boot_services,
+			&cpu_features,
+			system_table,
+			image_handle,
+		) {
             Ok(MenuAction::Boot) => {}
 
             Ok(MenuAction::Exit) => {

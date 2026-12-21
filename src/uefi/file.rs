@@ -13,6 +13,12 @@ pub const EFI_FILE_INFO_ID: EfiGuid = EfiGuid::new(
     [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 );
 
+pub const EFI_FILE_MODE_WRITE: u64 =
+    0x0000_0000_0000_0002;
+
+pub const EFI_FILE_MODE_CREATE: u64 =
+    0x8000_0000_0000_0000;
+
 #[repr(C)]
 pub struct EfiTime {
     pub year: u16,
@@ -42,6 +48,16 @@ pub struct EfiFileInfo {
     // We only need the fields before it, especially file_size.
     pub file_name: [EfiChar16; 1],
 }
+
+pub type EfiFileWrite = unsafe extern "efiapi" fn(
+    this: *mut EfiFileProtocol,
+    buffer_size: *mut usize,
+    buffer: *mut EfiVoid,
+) -> EfiStatus;
+
+pub type EfiFileFlush = unsafe extern "efiapi" fn(
+    this: *mut EfiFileProtocol,
+) -> EfiStatus;
 
 pub type EfiFileOpen = unsafe extern "efiapi" fn(
     this: *mut EfiFileProtocol,
@@ -76,10 +92,12 @@ pub struct EfiFileProtocol {
     pub close: EfiFileClose,
     pub delete: usize,
     pub read: EfiFileRead,
-    pub write: usize,
+    pub write: EfiFileWrite,
     pub get_position: usize,
     pub set_position: EfiFileSetPosition,
     pub get_info: EfiFileGetInfo,
+	pub set_info: usize,
+	pub flush: EfiFileFlush,
 }
 
 pub struct FileHandle {
@@ -94,35 +112,132 @@ impl FileHandle {
 
         Some(Self { handle })
     }
-    pub unsafe fn open_read(&self, path: &mut [EfiChar16]) -> Result<FileHandle, EfiStatus> {
-        if self.handle.is_null() {
-            return Err(EFI_INVALID_PARAMETER);
-        }
+    pub unsafe fn open_read(
+		&self,
+		path: &mut [EfiChar16],
+	) -> Result<FileHandle, EfiStatus> {
+		self.open(path, EFI_FILE_MODE_READ)
+	}
 
-        if path.last() != Some(&0) {
-            return Err(EFI_INVALID_PARAMETER);
-        }
+	pub unsafe fn write(
+		&self,
+		buffer: &[u8],
+	) -> Result<usize, EfiStatus> {
+		if self.handle.is_null() {
+			return Err(EFI_INVALID_PARAMETER);
+		}
 
-        let mut new_handle: *mut EfiFileProtocol = core::ptr::null_mut();
+		if buffer.is_empty() {
+			return Ok(0);
+		}
 
-        let status = ((*self.handle).open)(
-            self.handle,
-            &mut new_handle,
-            path.as_mut_ptr(),
-            EFI_FILE_MODE_READ,
-            0,
-        );
+		let mut size = buffer.len();
 
-        if efi_error(status) {
-            return Err(status);
-        }
+		let status = ((*self.handle).write)(
+			self.handle,
+			&mut size,
+			buffer.as_ptr() as *mut EfiVoid,
+		);
 
-        if new_handle.is_null() {
-            return Err(EFI_INVALID_PARAMETER);
-        }
+		if efi_error(status) {
+			return Err(status);
+		}
 
-        Ok(FileHandle { handle: new_handle })
-    }
+		if size > buffer.len() {
+			return Err(EFI_LOAD_ERROR);
+		}
+
+		Ok(size)
+	}
+
+	pub unsafe fn write_all(
+		&self,
+		mut buffer: &[u8],
+	) -> Result<(), EfiStatus> {
+		while !buffer.is_empty() {
+			let written = self.write(buffer)?;
+
+			if written == 0 {
+				return Err(EFI_LOAD_ERROR);
+			}
+
+			buffer = &buffer[written..];
+		}
+
+		Ok(())
+	}
+
+	pub unsafe fn flush(&self) -> Result<(), EfiStatus> {
+		if self.handle.is_null() {
+			return Err(EFI_INVALID_PARAMETER);
+		}
+
+		let status = ((*self.handle).flush)(self.handle);
+
+		if efi_error(status) {
+			Err(status)
+		} else {
+			Ok(())
+		}
+	}
+
+	pub unsafe fn close(mut self) -> Result<(), EfiStatus> {
+		let handle = core::mem::replace(
+			&mut self.handle,
+			core::ptr::null_mut(),
+		);
+
+		if handle.is_null() {
+			return Err(EFI_INVALID_PARAMETER);
+		}
+
+		let status = ((*handle).close)(handle);
+
+		if efi_error(status) {
+			Err(status)
+		} else {
+			Ok(())
+		}
+	}
+
+	pub unsafe fn open_create(
+		&self,
+		path: &mut [EfiChar16],
+	) -> Result<FileHandle, EfiStatus> {
+		self.open(
+			path,
+			EFI_FILE_MODE_READ
+				| EFI_FILE_MODE_WRITE
+				| EFI_FILE_MODE_CREATE,
+		)
+	}
+
+	unsafe fn open(
+		&self,
+		path: &mut [EfiChar16],
+		mode: u64,
+	) -> Result<FileHandle, EfiStatus> {
+		if self.handle.is_null() || path.last() != Some(&0) {
+			return Err(EFI_INVALID_PARAMETER);
+		}
+
+		let mut new_handle = core::ptr::null_mut();
+
+		let status = ((*self.handle).open)(
+			self.handle,
+			&mut new_handle,
+			path.as_mut_ptr(),
+			mode,
+			0,
+		);
+
+		if efi_error(status) {
+			return Err(status);
+		}
+
+		FileHandle::new(new_handle)
+			.ok_or(EFI_INVALID_PARAMETER)
+	}
 
     pub unsafe fn file_size(&self, boot_services: &BootServices) -> Result<usize, EfiStatus> {
         if self.handle.is_null() {

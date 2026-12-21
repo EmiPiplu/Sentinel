@@ -9,6 +9,16 @@ use crate::firmware::{table_name, FirmwareInfo};
 use crate::madt::{polarity_name, trigger_name, Madt, MadtRecord};
 use crate::mcfg::Mcfg;
 use crate::memory_diagnostics::{MemorySnapshot, MEMORY_TYPE_COUNT};
+use crate::pci_aer::*;
+use crate::pci_acs::*;
+use crate::report;
+use core::fmt::Write as _;
+
+use crate::pci_extended::{
+    ExtendedCapability,
+    ExtendedCapabilityList,
+};
+use crate::pcie::*;
 use crate::pci::*;
 use crate::topology::{level_name, CpuTopology};
 use crate::uefi::console::Console;
@@ -18,9 +28,17 @@ use crate::uefi::EFI_NOT_FOUND;
 use crate::uefi::{BootServices, EfiStatus, EFI_UNSUPPORTED};
 use crate::uefi::{EfiSystemTable, EFI_LOAD_ERROR};
 use crate::virtualisation::{SvmCapabilities, SvmFirmwareState};
+use crate::pci_power::*;
+use crate::{cpio, initrd};
+use crate::pci_ids::{Database, PciNames};
+use crate::uefi::EfiHandle;
 use crate::pci_capabilities::{
-    capability_name,
-    CapabilityStatus,
+    CapabilityStatus, DecodeError, capability_name,
+};
+use crate::pci_extended::{
+    self,
+    ExtendedCapabilityStatus,
+    extended_capability_name,
 };
 use crate::pci_interrupts::*;
 
@@ -35,6 +53,1931 @@ use crate::smbios::{memory_kind_name, record_name, Smbios, SmbiosRecord};
 pub enum MenuAction {
     Boot,
     Exit,
+}
+
+fn export_hardware_report(
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    cpu: &CpuFeatures,
+    system_table: *mut EfiSystemTable,
+    image_handle: EfiHandle,
+) -> Result<ReportSummary, EfiStatus> {
+
+	if !crate::crc32::self_test() {
+		return Err(EFI_LOAD_ERROR);
+	}
+
+    let (name, mut writer) = report::create_report(
+        boot_services,
+        image_handle,
+    )?;
+
+    let mut output = Console::from_report(&mut writer);
+
+    let mut failed_sections = 0usize;
+
+    output.write_line("SENTINEL HARDWARE REPORT");
+    output.write_line("Project Sisyphus");
+
+    output.write_str("Sentinel version: ");
+    output.write_line(env!("CARGO_PKG_VERSION"));
+
+    output.write_line("Report format: 1");
+    output.write_line("Source: Pre-boot UEFI diagnostics");
+    output.write_line("Policy: Shared report");
+
+    macro_rules! section {
+        ($title:literal, $render:expr) => {
+            export_section(
+                &mut output,
+                $title,
+                &mut failed_sections,
+                $render,
+            )?;
+        };
+    }
+
+    section!("CPU IDENTIFICATION", |out| {
+        cpu.print_identity(out);
+        Ok(())
+    });
+
+    section!("CPU FEATURES", |out| {
+        let features = cpu.feature_rows();
+
+        boolean_viewer(
+            out,
+            keyboard,
+            boot_services,
+            "CPU capabilities",
+            features.as_ref(),
+        )
+    });
+
+    section!("CPU REGISTERS", |out| {
+        cpu_registers(
+            out,
+            keyboard,
+            boot_services,
+            cpu,
+        )
+    });
+
+    section!("CPU TOPOLOGY", |out| {
+        cpu_topology(
+            out,
+            keyboard,
+            boot_services,
+            cpu,
+        )
+    });
+
+    section!("CPU CACHES", |out| {
+        cpu_caches(
+            out,
+            keyboard,
+            boot_services,
+            cpu,
+        )
+    });
+
+    section!("VIRTUALISATION", |out| {
+        virtualisation(
+            out,
+            keyboard,
+            boot_services,
+            cpu,
+        )
+    });
+
+    section!("UEFI FIRMWARE", |out| {
+        firmware_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("MEMORY MAP", |out| {
+        memory_information(
+            out,
+            keyboard,
+            boot_services,
+        )
+    });
+
+    section!("SMBIOS", |out| {
+        smbios_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("ACPI TABLES", |out| {
+        acpi_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("INTERRUPT CONTROLLERS", |out| {
+        madt_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("PCI EXPRESS CONFIGURATION", |out| {
+        mcfg_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("FIXED ACPI DESCRIPTION", |out| {
+        fadt_information(
+            out,
+            keyboard,
+            boot_services,
+            system_table,
+        )
+    });
+
+    section!("PCI DEVICE INVENTORY", |out| {
+        export_pci_information(
+            out,
+            keyboard,
+            boot_services,
+            image_handle,
+        )
+    });
+
+    output.write_line("");
+    output.write_line("================================");
+    output.write_line("REPORT SUMMARY");
+    output.write_line("================================");
+
+    decimal_row(
+        &mut output,
+        "Failed sections",
+        failed_sections as u64,
+    );
+
+    output.write_line("END OF SENTINEL REPORT");
+
+    output.report_status()?;
+
+    // Release the mutable borrow of the writer.
+    drop(output);
+
+    let digest = writer.finish()?;
+
+	report::verify_report(
+		boot_services,
+		image_handle,
+		&name,
+		&digest,
+	)?;
+
+	Ok(ReportSummary {
+		name,
+		bytes_written: digest.bytes_written,
+		crc32: digest.crc32,
+		failed_sections,
+	})
+}
+
+fn hardware_report_menu(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    cpu: &CpuFeatures,
+    system_table: *mut EfiSystemTable,
+    image_handle: EfiHandle,
+) -> Result<(), EfiStatus> {
+    console.clear();
+
+    console.write_line("=== HARDWARE REPORT ===");
+    console.write_line("");
+    console.write_line("Generating report...");
+    console.write_line("");
+
+    match export_hardware_report(
+        keyboard,
+        boot_services,
+        cpu,
+        system_table,
+        image_handle,
+    ) {
+        Ok(summary) => {
+            console.write_line("Report saved successfully.");
+            console.write_line("");
+
+            console.write_str("Filename: ");
+
+            console.write_line(
+                core::str::from_utf8(&summary.name)
+                    .unwrap_or("Unknown")
+            );
+
+            decimal_row(
+                console,
+                "Bytes written",
+                summary.bytes_written as u64,
+            );
+
+            decimal_row(
+                console,
+                "Failed sections",
+                summary.failed_sections as u64,
+            );
+
+			console.write_str("CRC32: 0x");
+
+			console.write_hex_fixed(
+				summary.crc32 as u64,
+				8,
+			);
+
+			console.write_line("");
+
+			console.write_line("Readback verification: PASSED");
+        }
+
+        Err(status) => {
+			console.write_line(
+				"Report export or verification FAILED."
+			);
+            register_row(
+                console,
+                "EFI status",
+                status as u64,
+            );
+
+            console.write_line(
+                "An incomplete report file may remain."
+            );
+        }
+    }
+
+    console.write_line("");
+    console.write_line("[Press any key to return]");
+
+    keyboard.read_key(boot_services)?;
+
+    Ok(())
+}
+
+struct ReportSummary {
+    name: report::ReportName,
+    bytes_written: usize,
+    crc32: u32,
+    failed_sections: usize,
+}
+
+fn export_section<F>(
+    console: &mut Console,
+    title: &str,
+    failed_sections: &mut usize,
+    render: F,
+) -> Result<(), EfiStatus>
+where
+    F: FnOnce(&mut Console) -> Result<(), EfiStatus>,
+{
+    console.write_line("");
+    console.write_line("================================");
+    console.write_line(title);
+    console.write_line("================================");
+
+    console.report_status()?;
+
+    let result = render(console);
+
+    // A file error must abort the report.
+    console.report_status()?;
+
+    // A hardware discovery error need not.
+    if let Err(status) = result {
+        *failed_sections += 1;
+
+        console.write_line("Section unavailable.");
+
+        register_row(
+            console,
+            "EFI status",
+            status as u64,
+        );
+    }
+
+    console.report_status()
+}
+
+fn export_pci_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    image_handle: EfiHandle,
+) -> Result<(), EfiStatus> {
+    let archive = unsafe {
+        initrd::read_diagnostic_archive(
+            boot_services,
+            image_handle,
+        )
+    }.ok();
+
+    let database = archive
+        .as_ref()
+        .and_then(|buffer| {
+            cpio::find_file(
+                buffer.as_slice(),
+                b"pci.ids",
+            )
+        })
+        .and_then(Database::new);
+
+    boolean_row(
+        console,
+        "PCI database available",
+        database.is_some(),
+    );
+
+    let handles = match boot_services
+        .locate_handles(&PCI_IO_PROTOCOL_GUID)
+    {
+        Ok(handles) => handles,
+
+        Err(EFI_NOT_FOUND) => {
+            console.write_line("No PCI I/O handles found.");
+            return Ok(());
+        }
+
+        Err(status) => return Err(status),
+    };
+
+    decimal_row(
+        console,
+        "PCI functions reported",
+        handles.len() as u64,
+    );
+
+    let extended_valid = pci_extended::self_test();
+
+    boolean_row(
+        console,
+        "Extended capability parser self-test",
+        extended_valid,
+    );
+
+    for index in 0..handles.len() {
+        console.write_line("");
+        console.write_line("--------------------------------");
+
+        decimal_row(
+            console,
+            "PCI function index",
+            index as u64,
+        );
+
+        let Some(handle) = handles.get(index) else {
+            console.write_line("Handle unavailable.");
+            continue;
+        };
+
+        let device = match PciDevice::discover(
+            boot_services,
+            handle,
+        ) {
+            Ok(device) => device,
+
+            Err(status) => {
+                register_row(
+                    console,
+                    "Device discovery failed",
+                    status as u64,
+                );
+
+                continue;
+            }
+        };
+
+        let d = &device.descriptor;
+
+        let names = database
+            .as_ref()
+            .map(|db| {
+                db.lookup_full(
+                    d.vendor_id,
+                    d.device_id,
+                    device.subsystem_ids(),
+                )
+            })
+            .unwrap_or_default();
+
+        render_pci_device(console, &device);
+
+        console.write_line("");
+
+        render_pci_names(
+            console,
+            &device,
+            &names,
+        );
+
+        if device.subsystem_ids().is_some() {
+            console.write_line("");
+
+            render_pci_subsystem(
+                console,
+                &device,
+                &names,
+            );
+        }
+
+        console.write_line("");
+        console.write_line("Resources");
+
+        render_pci_resources(console, &device);
+
+        export_pci_capabilities(
+            console,
+            keyboard,
+            boot_services,
+            &device,
+            extended_valid,
+        )?;
+
+        console.report_status()?;
+    }
+
+    Ok(())
+}
+
+fn export_pci_capabilities(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    extended_valid: bool,
+) -> Result<(), EfiStatus> {
+    let conventional = device.capabilities();
+
+    console.write_line("");
+    console.write_line("Conventional capabilities");
+
+    let _ = write!(
+        console,
+        "Discovery status: {:?}",
+        conventional.status,
+    );
+
+    console.write_line("");
+
+    for &capability in conventional.entries() {
+        console.write_line("");
+
+        console.write_line(
+            capability_name(capability.id)
+        );
+
+        register_row(
+            console,
+            "Capability ID",
+            capability.id as u64,
+        );
+
+        register_row(
+            console,
+            "Offset",
+            capability.offset as u64,
+        );
+
+        register_row(
+            console,
+            "Next capability",
+            capability.next as u64,
+        );
+
+        if conventional.status != CapabilityStatus::Complete {
+            console.write_line("Detailed decoding skipped.");
+            continue;
+        }
+
+        match capability.id {
+            CAP_PM => {
+                match decode_power_management(
+                    device,
+                    &conventional,
+                    capability,
+                ) {
+                    Ok(info) => {
+                        render_power_management(console, &info);
+                        render_pme(console, &info);
+                    }
+
+                    Err(error) => {
+                        render_decode_error(console, error);
+                    }
+                }
+            }
+
+            CAP_MSI => {
+                match decode_msi(
+                    device,
+                    &conventional,
+                    capability,
+                ) {
+                    Ok(info) => render_msi(console, &info),
+
+                    Err(error) => {
+                        render_decode_error(console, error);
+                    }
+                }
+            }
+
+            CAP_MSIX => {
+                match decode_msix(
+                    device,
+                    &conventional,
+                    capability,
+                ) {
+                    Ok(info) => {
+                        render_msix(console, device, &info);
+                    }
+
+                    Err(error) => {
+                        render_decode_error(console, error);
+                    }
+                }
+            }
+
+            CAP_PCIE => {
+                match decode_pcie(
+                    device,
+                    &conventional,
+                    capability,
+                ) {
+                    Ok(info) => {
+                        render_pcie_device(console, &info);
+
+                        if let Some(link) = &info.link {
+                            render_pcie_link(console, link);
+
+                            match &link.extended {
+                                Some(Ok(info)) => {
+                                    render_pcie_link2(
+                                        console,
+                                        info,
+                                    );
+                                }
+
+                                Some(Err(error)) => {
+                                    render_decode_error(
+                                        console,
+                                        *error,
+                                    );
+                                }
+
+                                None => {}
+                            }
+                        }
+                    }
+
+                    Err(error) => {
+                        render_decode_error(console, error);
+                    }
+                }
+            }
+
+            _ => {
+                console.write_line("No detailed decoder.");
+            }
+        }
+
+        console.report_status()?;
+    }
+
+    if !extended_valid {
+        console.write_line(
+            "Extended capability discovery skipped: self-test failed."
+        );
+
+        return Ok(());
+    }
+
+    let extended = device.extended_capabilities(
+        &conventional
+    );
+
+    console.write_line("");
+    console.write_line("Extended capabilities");
+
+    render_extended_status(console, extended.status);
+
+    for &capability in extended.entries() {
+        console.write_line("");
+
+        console.write_line(
+            extended_capability_name(capability.id)
+        );
+
+        register_row(
+            console,
+            "Capability ID",
+            capability.id as u64,
+        );
+
+        register_row(
+            console,
+            "Offset",
+            capability.offset as u64,
+        );
+
+        decimal_row(
+            console,
+            "Version",
+            capability.version as u64,
+        );
+
+        register_row(
+            console,
+            "Next capability",
+            capability.next as u64,
+        );
+
+        if extended.status != ExtendedCapabilityStatus::Complete {
+            console.write_line("Detailed decoding skipped.");
+            continue;
+        }
+
+        match capability.id {
+            EXT_CAP_AER => {
+                pci_aer_information(
+                    console,
+                    keyboard,
+                    boot_services,
+                    device,
+                    &conventional,
+                    &extended,
+                    capability,
+                )?;
+            }
+
+            EXT_CAP_ACS => {
+                pci_acs_information(
+                    console,
+                    keyboard,
+                    boot_services,
+                    device,
+                    &extended,
+                    capability,
+                )?;
+            }
+
+            _ => {
+                console.write_line("No detailed decoder.");
+            }
+        }
+
+        console.report_status()?;
+    }
+
+    Ok(())
+}
+
+fn render_aer_error_rows(
+    console: &mut Console,
+    errors: &[(u8, &str)],
+    status: u32,
+    mask: u32,
+    severity: Option<u32>,
+) {
+    for &(bit, name) in errors {
+        let flag = 1u32 << bit;
+
+        console.write_str(name);
+        console.write_str(": ");
+
+        console.write_str(
+            if status & flag != 0 {
+                "SET"
+            } else {
+                "Clear"
+            }
+        );
+
+        console.write_str(" / ");
+
+        console.write_str(
+            if mask & flag != 0 {
+                "Masked"
+            } else {
+                "Unmasked"
+            }
+        );
+
+        if let Some(severity) = severity {
+            console.write_str(" / ");
+
+            console.write_str(
+                if severity & flag != 0 {
+                    "Fatal"
+                } else {
+                    "Non-fatal"
+                }
+            );
+        }
+
+        console.write_line("");
+    }
+}
+
+fn pci_aer_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    conventional: &CapabilityList,
+    extended: &ExtendedCapabilityList,
+    capability: ExtendedCapability,
+) -> Result<(), EfiStatus> {
+    let result = decode_aer(
+        device,
+        conventional,
+        extended,
+        capability,
+    );
+
+    let page_count = match &result {
+        Ok(info) => {
+            if matches!(&info.root, Ok(None)) {
+                5
+            } else {
+                6
+            }
+        }
+
+        Err(_) => 1,
+    };
+
+    page_viewer(
+        console,
+        keyboard,
+        boot_services,
+        "=== ADVANCED ERROR REPORTING ===",
+        page_count,
+        |console, page| {
+            console.write_str("Location: ");
+
+            print_pci_location(
+                console,
+                &device.descriptor.location,
+            );
+
+            let info = match &result {
+                Ok(info) => info,
+
+                Err(error) => {
+                    render_decode_error(console, *error);
+                    return;
+                }
+            };
+
+            match page {
+                0 => {
+                    register_row(
+                        console,
+                        "Uncorrectable status",
+                        info.uncorrectable_status as u64,
+                    );
+
+                    register_row(
+                        console,
+                        "Uncorrectable mask",
+                        info.uncorrectable_mask as u64,
+                    );
+
+                    register_row(
+                        console,
+                        "Uncorrectable severity",
+                        info.uncorrectable_severity as u64,
+                    );
+
+                    register_row(
+                        console,
+                        "Correctable status",
+                        info.correctable_status as u64,
+                    );
+
+                    register_row(
+                        console,
+                        "Correctable mask",
+                        info.correctable_mask as u64,
+                    );
+
+                    console.write_line("");
+
+                    register_row(
+                        console,
+                        "Unmasked uncorrectable",
+                        (info.uncorrectable_status
+                            & !info.uncorrectable_mask) as u64,
+                    );
+
+                    register_row(
+                        console,
+                        "Unmasked correctable",
+                        (info.correctable_status
+                            & !info.correctable_mask) as u64,
+                    );
+                }
+
+                1 => {
+                    console.write_line("Correctable errors");
+                    console.write_line("");
+
+                    render_aer_error_rows(
+                        console,
+                        CORRECTABLE_ERRORS,
+                        info.correctable_status,
+                        info.correctable_mask,
+                        None,
+                    );
+                }
+
+                2 | 3 => {
+                    console.write_line("Uncorrectable errors");
+                    console.write_line("");
+
+                    let start = (page - 2) * 8;
+                    let end = start + 8;
+
+                    render_aer_error_rows(
+                        console,
+                        &UNCORRECTABLE_ERRORS[start..end],
+                        info.uncorrectable_status,
+                        info.uncorrectable_mask,
+                        Some(info.uncorrectable_severity),
+                    );
+                }
+
+                4 => render_aer_control(console, info),
+
+                5 => {
+                    match &info.root {
+                        Ok(Some(root)) => {
+                            render_aer_root(console, root);
+                        }
+
+                        Err(error) => {
+                            render_decode_error(console, *error);
+                        }
+
+                        Ok(None) => {}
+                    }
+                }
+
+                _ => {}
+            }
+        },
+    )
+}
+
+fn render_aer_control(
+    console: &mut Console,
+    info: &AerInfo,
+) {
+    let value = info.capabilities_control;
+
+    register_row(
+        console,
+        "Capabilities/control",
+        value as u64,
+    );
+
+    decimal_row(
+        console,
+        "First error pointer (raw)",
+        (value & 0x1F) as u64,
+    );
+
+    boolean_row(
+        console,
+        "ECRC generation supported",
+        value & (1 << 5) != 0,
+    );
+
+    boolean_row(
+        console,
+        "ECRC generation enabled",
+        value & (1 << 6) != 0,
+    );
+
+    boolean_row(
+        console,
+        "ECRC checking supported",
+        value & (1 << 7) != 0,
+    );
+
+    boolean_row(
+        console,
+        "ECRC checking enabled",
+        value & (1 << 8) != 0,
+    );
+
+	if console.is_report() {
+		console.write_line(
+			"Raw TLP header log: Omitted from shared report"
+		);
+
+		return;
+	}
+
+    console.write_line("");
+    console.write_line("Raw TLP header log:");
+
+    match &info.header_log {
+        Ok(log) => {
+            for (index, value) in log.iter().enumerate() {
+                console.write_str("DWORD ");
+                console.write_usize_dec(index);
+                console.write_str(": ");
+                console.write_u64_hex(*value as u64);
+                console.write_line("");
+            }
+        }
+
+        Err(error) => {
+            render_decode_error(console, *error);
+        }
+    }
+}
+
+fn render_aer_root(
+    console: &mut Console,
+    root: &AerRootInfo,
+) {
+    register_row(console, "Root command", root.command as u64);
+    register_row(console, "Root status", root.status as u64);
+
+    boolean_row(
+        console,
+        "Correctable reporting enabled",
+        root.command & 1 != 0,
+    );
+
+    boolean_row(
+        console,
+        "Non-fatal reporting enabled",
+        root.command & 2 != 0,
+    );
+
+    boolean_row(
+        console,
+        "Fatal reporting enabled",
+        root.command & 4 != 0,
+    );
+
+    console.write_line("");
+
+    boolean_row(
+        console,
+        "Correctable error received",
+        root.status & 1 != 0,
+    );
+
+    boolean_row(
+        console,
+        "Non-fatal error received",
+        root.status & (1 << 5) != 0,
+    );
+
+    boolean_row(
+        console,
+        "Fatal error received",
+        root.status & (1 << 6) != 0,
+    );
+
+    decimal_row(
+        console,
+        "AER interrupt message number",
+        ((root.status >> 27) & 0x1F) as u64,
+    );
+
+    register_row(
+        console,
+        "Error source register (raw)",
+        root.error_source as u64,
+    );
+}
+
+fn pci_acs_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    extended: &ExtendedCapabilityList,
+    capability: ExtendedCapability,
+) -> Result<(), EfiStatus> {
+    let result = decode_acs(
+        device,
+        extended,
+        capability,
+    );
+
+    page_viewer(
+        console,
+        keyboard,
+        boot_services,
+        "=== ACCESS CONTROL SERVICES ===",
+        1,
+        |console, _| {
+            console.write_str("Location: ");
+
+            print_pci_location(
+                console,
+                &device.descriptor.location,
+            );
+
+            let info = match &result {
+                Ok(info) => info,
+
+                Err(error) => {
+                    render_decode_error(console, *error);
+                    return;
+                }
+            };
+
+            register_row(
+                console,
+                "ACS capabilities",
+                info.capabilities as u64,
+            );
+
+            register_row(
+                console,
+                "ACS control",
+                info.control as u64,
+            );
+
+            console.write_line("");
+            console.write_line("Feature: Supported / Control set");
+            console.write_line("");
+
+            for &(bit, name) in ACS_FEATURES {
+                let flag = 1u16 << bit;
+
+                console.write_str(name);
+                console.write_str(": ");
+
+                console.write_str(
+                    if info.capabilities & flag != 0 {
+                        "YES"
+                    } else {
+                        "NO"
+                    }
+                );
+
+                console.write_str(" / ");
+
+                console.write_line(
+                    if info.control & flag != 0 {
+                        "YES"
+                    } else {
+                        "NO"
+                    }
+                );
+            }
+
+            console.write_line("");
+
+            if let Some(bits) = info.egress_vector_bits {
+                decimal_row(
+                    console,
+                    "Egress vector bits",
+                    bits as u64,
+                );
+            } else {
+                console.write_line("Egress vector: Not advertised");
+            }
+        },
+    )
+}
+
+fn render_extended_status(
+    console: &mut Console,
+    status: ExtendedCapabilityStatus,
+) {
+    use ExtendedCapabilityStatus::*;
+
+    match status {
+        Complete => {
+            console.write_line(
+                "Extended capability list: VALID"
+            );
+        }
+
+        Empty => {
+            console.write_line(
+                "No extended capabilities reported"
+            );
+        }
+
+        NotPcie => {
+            console.write_line(
+                "PCI Express capability not advertised"
+            );
+        }
+
+        ConventionalListInvalid(_) => {
+            console.write_line(
+                "Conventional capability list invalid"
+            );
+        }
+
+        AccessUnavailable(status) => {
+            register_row(
+                console,
+                "Extended access unavailable",
+                status as u64,
+            );
+        }
+
+        AllOnesFirstHeader => {
+            console.write_line(
+                "Extended configuration: All-ones header"
+            );
+        }
+
+        InvalidPointer(offset) => {
+            register_row(
+                console,
+                "Invalid extended pointer",
+                offset as u64,
+            );
+        }
+
+        InvalidHeader(offset) => {
+            register_row(
+                console,
+                "Invalid extended header",
+                offset as u64,
+            );
+        }
+
+        Cycle(offset) => {
+            register_row(
+                console,
+                "Extended capability cycle",
+                offset as u64,
+            );
+        }
+
+        ReadFailed(offset, status) => {
+            register_row(
+                console,
+                "Read failed at",
+                offset as u64,
+            );
+
+            register_row(
+                console,
+                "EFI status",
+                status as u64,
+            );
+        }
+
+        LimitReached => {
+            console.write_line(
+                "Extended capability limit reached"
+            );
+        }
+    }
+}
+
+fn pci_extended_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    conventional: &CapabilityList,
+) -> Result<(), EfiStatus> {
+    if !pci_extended::self_test() {
+        return page_viewer(
+            console,
+            keyboard,
+            boot_services,
+            "=== EXTENDED CAPABILITIES ===",
+            1,
+            |console, _| {
+                console.write_line(
+                    "Extended capability parser test FAILED"
+                );
+            },
+        );
+    }
+
+	let list = device.extended_capabilities(conventional);
+
+	let entries = list.entries();
+
+	let mut state = MenuState::new();
+
+	loop {
+		let selection = menu::select(
+			console,
+			keyboard,
+			boot_services,
+			"=== EXTENDED CAPABILITIES ===",
+			entries.len(),
+			&mut state,
+			|console| {
+				console.write_str("Location: ");
+
+				print_pci_location(
+					console,
+					&device.descriptor.location,
+				);
+
+				render_extended_status(console, list.status);
+
+				decimal_row(
+					console,
+					"Capabilities discovered",
+					entries.len() as u64,
+				);
+			},
+			|console, index| {
+				let entry = &entries[index];
+
+				console.write_str("0x");
+
+				console.write_hex_fixed(
+					entry.offset as u64,
+					3,
+				);
+
+				console.write_str(" [");
+
+				console.write_hex_fixed(
+					entry.id as u64,
+					4,
+				);
+
+				console.write_str("] v");
+
+				console.write_u64_dec(entry.version as u64);
+
+				console.write_str(" ");
+
+				console.write_str(
+					extended_capability_name(entry.id)
+				);
+
+				if list.status == ExtendedCapabilityStatus::Complete
+					&& matches!(entry.id, EXT_CAP_AER | EXT_CAP_ACS)
+				{
+					console.write_str(" *");
+				}
+			},
+		)?;
+
+		let Some(index) = selection else {
+			return Ok(());
+		};
+
+		let capability = entries[index];
+
+		if list.status == ExtendedCapabilityStatus::Complete {
+			match capability.id {
+				EXT_CAP_AER => {
+					pci_aer_information(
+						console,
+						keyboard,
+						boot_services,
+						device,
+						conventional,
+						&list,
+						capability,
+					)?;
+
+					continue;
+				}
+
+				EXT_CAP_ACS => {
+					pci_acs_information(
+						console,
+						keyboard,
+						boot_services,
+						device,
+						&list,
+						capability,
+					)?;
+
+					continue;
+				}
+
+				_ => {}
+			}
+		}
+
+		page_viewer(
+			console,
+			keyboard,
+			boot_services,
+			"=== EXTENDED CAPABILITY ===",
+			1,
+			|console, _| {
+				console.write_line(
+					extended_capability_name(capability.id)
+				);
+
+				register_row(
+					console,
+					"Capability ID",
+					capability.id as u64,
+				);
+
+				register_row(
+					console,
+					"Offset",
+					capability.offset as u64,
+				);
+
+				decimal_row(
+					console,
+					"Version",
+					capability.version as u64,
+				);
+
+				register_row(
+					console,
+					"Next capability",
+					capability.next as u64,
+				);
+
+				console.write_line("");
+
+				if list.status != ExtendedCapabilityStatus::Complete {
+					console.write_line("Capability list is invalid.");
+				} else {
+					console.write_line("No detailed decoder available.");
+				}
+			},
+		)?;
+	}
+
+}
+
+fn render_power_management(
+    console: &mut Console,
+    info: &PowerManagementInfo,
+) {
+    console.write_str("PM specification: ");
+
+    console.write_line(
+        pm_version_name(info.version)
+    );
+
+    register_row(
+        console,
+        "PMC",
+        info.capabilities as u64,
+    );
+
+    register_row(
+        console,
+        "PMCSR",
+        info.control_status as u64,
+    );
+
+    console.write_str("Current power state: ");
+
+    console.write_line(
+        power_state_name(info.current_state)
+    );
+
+    boolean_row(
+        console,
+        "D1 supported",
+        info.d1_supported,
+    );
+
+    boolean_row(
+        console,
+        "D2 supported",
+        info.d2_supported,
+    );
+
+    boolean_row(
+        console,
+        "Device specific initialisation",
+        info.device_specific_init,
+    );
+
+    boolean_row(
+        console,
+        "No soft reset bit",
+        info.no_soft_reset,
+    );
+
+    decimal_row(
+        console,
+        "Data select",
+        info.data_select as u64,
+    );
+
+    decimal_row(
+        console,
+        "Data scale",
+        info.data_scale as u64,
+    );
+
+    register_row(
+        console,
+        "Raw data register",
+        info.data_register as u64,
+    );
+}
+
+fn render_pme(
+    console: &mut Console,
+    info: &PowerManagementInfo,
+) {
+    boolean_row(
+        console,
+        "PME enabled",
+        info.pme_enabled,
+    );
+
+    boolean_row(
+        console,
+        "PME status",
+        info.pme_status,
+    );
+
+    console.write_line("");
+    console.write_line("PME generation supported:");
+
+    let states = [
+        "  D0",
+        "  D1",
+        "  D2",
+        "  D3hot",
+        "  D3cold",
+    ];
+
+    for (index, name) in states.iter().enumerate() {
+        boolean_row(
+            console,
+            name,
+            info.pme_supported_states & (1 << index) != 0,
+        );
+    }
+
+    console.write_line("");
+
+    register_row(
+        console,
+        "Auxiliary current code",
+        info.auxiliary_current_code as u64,
+    );
+
+    let current_ma = match info.auxiliary_current_code {
+        1 => Some(55),
+        2 => Some(100),
+        3 => Some(160),
+        4 => Some(220),
+        5 => Some(270),
+        6 => Some(320),
+        7 => Some(375),
+
+        _ => None,
+    };
+
+    if info.pme_supported_states & (1 << 4) != 0 {
+        if let Some(current) = current_ma {
+            console.write_str(
+                "Auxiliary current requirement: "
+            );
+
+            console.write_u64_dec(current);
+            console.write_line(" mA");
+        } else {
+            console.write_line(
+                "Auxiliary current: Not explicitly reported"
+            );
+        }
+    } else {
+        console.write_line(
+            "Auxiliary current: Not applicable"
+        );
+    }
+}
+
+fn pci_power_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    list: &CapabilityList,
+    capability: Capability,
+) -> Result<(), EfiStatus> {
+    let info = match decode_power_management(
+        device,
+        list,
+        capability,
+    ) {
+        Ok(info) => info,
+
+        Err(error) => {
+            return page_viewer(
+                console,
+                keyboard,
+                boot_services,
+                "=== PCI POWER MANAGEMENT ===",
+                1,
+                |console, _| {
+                    render_decode_error(console, error);
+                },
+            );
+        }
+    };
+
+    page_viewer(
+        console,
+        keyboard,
+        boot_services,
+        "=== PCI POWER MANAGEMENT ===",
+        2,
+        |console, page| {
+            console.write_str("Location: ");
+
+            print_pci_location(
+                console,
+                &device.descriptor.location,
+            );
+
+            match page {
+                0 => render_power_management(
+                    console,
+                    &info,
+                ),
+
+                1 => render_pme(
+                    console,
+                    &info,
+                ),
+
+                _ => {}
+            }
+        },
+    )
+}
+
+fn payload_size_row(
+    console: &mut Console,
+    name: &str,
+    value: Option<u32>,
+) {
+    console.write_str(name);
+    console.write_str(": ");
+
+    match value {
+        Some(bytes) => {
+            console.write_u64_dec(bytes as u64);
+            console.write_line(" bytes");
+        }
+
+        None => {
+            console.write_line("Reserved encoding");
+        }
+    }
+}
+
+fn link_speed_row(
+    console: &mut Console,
+    name: &str,
+    speed: u8,
+) {
+    console.write_str(name);
+    console.write_str(": ");
+
+    console.write_str(link_speed_name(speed));
+
+    if speed > 6 {
+        console.write_str(" (");
+        console.write_u64_hex(speed as u64);
+        console.write_str(")");
+    }
+
+    console.write_line("");
+}
+
+fn render_pcie_device(
+    console: &mut Console,
+    info: &PcieInfo,
+) {
+    console.write_str("Device type: ");
+    console.write_line(
+        port_type_name(info.port_type)
+    );
+
+    decimal_row(
+        console,
+        "Capability version",
+        info.version as u64,
+    );
+
+    boolean_row(
+        console,
+        "Slot implemented",
+        info.slot_implemented,
+    );
+
+    register_row(
+        console,
+        "Device capabilities",
+        info.device_capabilities as u64,
+    );
+
+    register_row(
+        console,
+        "Device control",
+        info.device_control as u64,
+    );
+
+    register_row(
+        console,
+        "Device status",
+        info.device_status as u64,
+    );
+
+    // Event collectors do not have an ordinary
+    // requester payload configuration.
+    if info.port_type != 0xA {
+        payload_size_row(
+            console,
+            "Maximum supported payload",
+            info.max_payload_supported,
+        );
+
+        payload_size_row(
+            console,
+            "Configured payload",
+            info.max_payload_configured,
+        );
+
+        payload_size_row(
+            console,
+            "Maximum read request",
+            info.max_read_request,
+        );
+
+        boolean_row(
+            console,
+            "Extended tags supported",
+            info.extended_tags_supported,
+        );
+
+        boolean_row(
+            console,
+            "Extended tags enabled",
+            info.extended_tags_enabled,
+        );
+    }
+}
+
+fn render_pcie_link(
+    console: &mut Console,
+    link: &PcieLinkInfo,
+) {
+    link_speed_row(
+        console,
+        "Maximum link speed",
+        link.maximum_speed,
+    );
+
+    link_speed_row(
+        console,
+        "Current link speed",
+        link.current_speed,
+    );
+
+    decimal_row(
+        console,
+        "Maximum link width",
+        link.maximum_width as u64,
+    );
+
+    decimal_row(
+        console,
+        "Negotiated link width",
+        link.current_width as u64,
+    );
+
+    console.write_str("ASPM supported: ");
+    console.write_line(
+        aspm_name(link.aspm_supported)
+    );
+
+    console.write_str("ASPM configured: ");
+    console.write_line(
+        aspm_name(link.aspm_configured)
+    );
+
+    boolean_row(
+        console,
+        "Link training bit",
+        link.training,
+    );
+
+    match link.data_link_active {
+        Some(active) => boolean_row(
+            console,
+            "Data link active",
+            active,
+        ),
+
+        None => console.write_line(
+            "Data link active: Not reported"
+        ),
+    }
+
+    register_row(
+        console,
+        "Link capabilities",
+        link.capabilities as u64,
+    );
+
+    register_row(
+        console,
+        "Link control",
+        link.control as u64,
+    );
+
+    register_row(
+        console,
+        "Link status",
+        link.status as u64,
+    );
+}
+
+fn render_pcie_link2(
+    console: &mut Console,
+    info: &PcieLinkInfo2,
+) {
+    link_speed_row(
+        console,
+        "Advertised target speed",
+        info.target_speed,
+    );
+
+    register_row(
+        console,
+        "Supported speed vector",
+        info.supported_speeds as u64,
+    );
+
+    if info.supported_speeds == 0 {
+        console.write_line(
+            "Speed vector not reported"
+        );
+    } else {
+        console.write_line("Supported link speeds:");
+
+        for speed in 1u8..=7 {
+            if info.supported_speeds
+                & (1u8 << (speed - 1)) != 0
+            {
+                link_speed_row(
+                    console,
+                    "  Speed",
+                    speed,
+                );
+            }
+        }
+    }
+
+    register_row(
+        console,
+        "Link capabilities 2",
+        info.capabilities as u64,
+    );
+
+    register_row(
+        console,
+        "Link control 2",
+        info.control as u64,
+    );
+
+    register_row(
+        console,
+        "Link status 2",
+        info.status as u64,
+    );
+}
+
+fn pci_express_information(
+    console: &mut Console,
+    keyboard: &Keyboard,
+    boot_services: &BootServices,
+    device: &PciDevice,
+    list: &CapabilityList,
+    capability: Capability,
+) -> Result<(), EfiStatus> {
+    let info = match decode_pcie(
+        device,
+        list,
+        capability,
+    ) {
+        Ok(info) => info,
+
+        Err(error) => {
+            return page_viewer(
+                console,
+                keyboard,
+                boot_services,
+                "=== PCI EXPRESS ===",
+                1,
+                |console, _| {
+                    render_decode_error(console, error);
+                },
+            );
+        }
+    };
+
+    let page_count = match &info.link {
+        None => 1,
+
+        Some(link) => {
+            if link.extended.is_some() {
+                3
+            } else {
+                2
+            }
+        }
+    };
+
+    page_viewer(
+        console,
+        keyboard,
+        boot_services,
+        "=== PCI EXPRESS ===",
+        page_count,
+        |console, page| {
+            console.write_str("Location: ");
+
+            print_pci_location(
+                console,
+                &device.descriptor.location,
+            );
+
+            match page {
+                0 => {
+                    render_pcie_device(console, &info);
+                }
+
+                1 => {
+                    if let Some(link) = &info.link {
+                        render_pcie_link(console, link);
+                    }
+                }
+
+                2 => {
+                    if let Some(link) = &info.link {
+                        match &link.extended {
+                            Some(Ok(extended)) => {
+                                render_pcie_link2(
+                                    console,
+                                    extended,
+                                );
+                            }
+
+                            Some(Err(error)) => {
+                                render_decode_error(
+                                    console,
+                                    *error,
+                                );
+                            }
+
+                            None => {}
+                        }
+                    }
+                }
+
+                _ => {}
+            }
+        },
+    )
 }
 
 fn render_msi(
@@ -297,14 +2240,18 @@ fn render_interrupt_capability(
     }
 }
 
-fn interrupt_capabilities(
+fn detailed_capabilities(
     list: &CapabilityList,
 ) -> impl Iterator<Item = &Capability> {
     list.entries()
         .iter()
         .filter(move |entry| {
             list.status == CapabilityStatus::Complete
-                && matches!(entry.id, CAP_MSI | CAP_MSIX)
+                && matches!(
+                    entry.id,
+                    CAP_MSI | CAP_MSIX |
+                    CAP_PCIE | CAP_PM
+                )
         })
 }
 
@@ -313,7 +2260,21 @@ fn pci_device_menu(
     keyboard: &Keyboard,
     boot_services: &BootServices,
     device: &PciDevice,
+    database: Option<&Database<'_>>,
 ) -> Result<(), EfiStatus> {
+
+	let d = &device.descriptor;
+
+	let names = database
+		.map(|db| {
+			db.lookup_full(
+				d.vendor_id,
+				d.device_id,
+				device.subsystem_ids(),
+			)
+		})
+		.unwrap_or_default();
+
     let mut state = MenuState::new();
 
     let capabilities = device.capabilities();
@@ -321,14 +2282,22 @@ fn pci_device_menu(
 	let has_capabilities =
 		device.status() & (1 << 4) != 0;
 
-	let base_count = if has_capabilities {
-		3
-	} else {
-		2
-	};
+	let show_extended =
+		capabilities.status == CapabilityStatus::Complete
+			&& capabilities.entries()
+				.iter()
+				.any(|entry| entry.id == CAP_PCIE);
+
+	let base_count =
+		2usize
+		+ usize::from(has_capabilities)
+		+ usize::from(show_extended);
 
 	let count = base_count
-		+ interrupt_capabilities(&capabilities).count();
+		+ detailed_capabilities(&capabilities).count();
+
+	let count = base_count
+		+ detailed_capabilities(&capabilities).count();
 
     loop {
         let selection = menu::select(
@@ -362,9 +2331,13 @@ fn pci_device_menu(
 
 								2 => console.write_str("Capability inventory"),
 
+								3 if show_extended => {
+									console.write_str("Extended capability inventory");
+								}
+
 								_ => {
 									if let Some(capability) =
-										interrupt_capabilities(&capabilities)
+										detailed_capabilities(&capabilities)
 											.nth(index - base_count)
 									{
 										console.write_str(
@@ -387,20 +2360,43 @@ fn pci_device_menu(
             None => return Ok(()),
 
             Some(0) => {
-                page_viewer(
-                    console,
-                    keyboard,
-                    boot_services,
-                    "=== PCI IDENTIFICATION ===",
-                    1,
-                    |console, _| {
-                        render_pci_device(
-                            console,
-                            device,
-                        );
-                    },
-                )?;
-            }
+				let page_count =
+					if device.subsystem_ids().is_some() {
+						3
+					} else {
+						2
+					};
+
+				page_viewer(
+					console,
+					keyboard,
+					boot_services,
+					"=== PCI IDENTIFICATION ===",
+					page_count,
+					|console, page| {
+						match page {
+							0 => render_pci_device(
+								console,
+								device,
+							),
+
+							1 => render_pci_names(
+								console,
+								device,
+								&names,
+							),
+
+							2 => render_pci_subsystem(
+								console,
+								device,
+								&names,
+							),
+
+							_ => {}
+						}
+					},
+				)?;
+			}
 
             Some(1) => {
                 page_viewer(
@@ -427,28 +2423,66 @@ fn pci_device_menu(
                 )?;
             }
 
+			Some(3) if show_extended => {
+				pci_extended_information(
+					console,
+					keyboard,
+					boot_services,
+					device,
+					&capabilities,
+				)?;
+			}
+
 			Some(index) if index >= base_count => {
 				if let Some(capability) =
-					interrupt_capabilities(&capabilities)
+					detailed_capabilities(&capabilities)
 						.nth(index - base_count)
 				{
 					let capability = *capability;
 
-					page_viewer(
-						console,
-						keyboard,
-						boot_services,
-						capability_name(capability.id),
-						1,
-						|console, _| {
-							render_interrupt_capability(
+					match capability.id {
+						CAP_PCIE => {
+							pci_express_information(
 								console,
+								keyboard,
+								boot_services,
 								device,
 								&capabilities,
 								capability,
-							);
-						},
-					)?;
+							)?;
+						}
+
+						CAP_MSI | CAP_MSIX => {
+							page_viewer(
+								console,
+								keyboard,
+								boot_services,
+								capability_name(capability.id),
+								1,
+								|console, _| {
+									render_interrupt_capability(
+										console,
+										device,
+										&capabilities,
+										capability,
+									);
+								},
+							)?;
+						}
+
+						CAP_PM => {
+							pci_power_information(
+								console,
+								keyboard,
+								boot_services,
+								device,
+								&capabilities,
+								capability,
+							)?;
+						}
+
+						_ => {}
+					}
 				}
 			}
 
@@ -781,10 +2815,34 @@ fn render_pci_capabilities(
     page_count
 }
 
+fn write_pci_list_name(
+    console: &mut Console,
+    name: &str,
+    max_columns: usize,
+) {
+    let mut buffer = [0u8; 128];
+    let mut length = 0;
+
+    for ch in name.chars().take(max_columns.min(buffer.len())) {
+        buffer[length] = if ch.is_ascii_graphic() || ch == ' ' {
+            ch as u8
+        } else {
+            b'?'
+        };
+
+        length += 1;
+    }
+
+    console.write_str(
+        core::str::from_utf8(&buffer[..length]).unwrap_or("")
+    );
+}
+
 fn pci_information(
     console: &mut Console,
     keyboard: &Keyboard,
     boot_services: &BootServices,
+    image_handle: EfiHandle,
 ) -> Result<(), EfiStatus> {
     let handles = match boot_services
         .locate_handles(&PCI_IO_PROTOCOL_GUID)
@@ -809,6 +2867,22 @@ fn pci_information(
         Err(status) => return Err(status),
     };
 
+	let archive = unsafe {
+		initrd::read_diagnostic_archive(
+			boot_services,
+			image_handle,
+		)
+	}.ok();
+
+	let database = archive
+		.as_ref()
+		.and_then(|buffer| {
+			cpio::find_file(buffer.as_slice(), b"pci.ids")
+		})
+		.and_then(Database::new);
+
+	let (columns, _) = console.dimensions()?;
+
     let mut state = MenuState::new();
 
     loop {
@@ -821,8 +2895,17 @@ fn pci_information(
             &mut state,
             |console| {
                 console.write_str("Devices: ");
-                console.write_usize_dec(handles.len());
-                console.write_line("");
+				console.write_usize_dec(handles.len());
+
+				console.write_str(" | pci.ids: ");
+
+				console.write_line(
+					if database.is_some() {
+						"LOADED"
+					} else {
+						"UNAVAILABLE"
+					}
+				);
             },
             |console, index| {
                 let Some(handle) = handles.get(index)
@@ -845,11 +2928,26 @@ fn pci_information(
 
                         console.write_str("  ");
 
-                        console.write_str(class_name(
-                            d.class,
-                            d.subclass,
-                            d.programming_interface,
-                        ));
+                        let names = database
+							.as_ref()
+							.map(|db| {
+								db.lookup(d.vendor_id, d.device_id)
+							})
+							.unwrap_or_default();
+
+						let name = names.device.unwrap_or_else(|| {
+							class_name(
+								d.class,
+								d.subclass,
+								d.programming_interface,
+							)
+						});
+
+						write_pci_list_name(
+							console,
+							name,
+							columns.saturating_sub(19),
+						);
                     }
 
                     Err(_) => {
@@ -875,11 +2973,12 @@ fn pci_information(
         ) {
             Ok(device) => {
                 pci_device_menu(
-                    console,
-                    keyboard,
-                    boot_services,
-                    &device,
-                )?;
+					console,
+					keyboard,
+					boot_services,
+					&device,
+					database.as_ref(),
+				)?;
             }
 
             Err(status) => {
@@ -904,6 +3003,85 @@ fn pci_information(
             }
         }
     }
+}
+
+fn render_pci_names(
+    console: &mut Console,
+    device: &PciDevice,
+    names: &PciNames<'_>,
+) {
+    let d = &device.descriptor;
+
+    console.write_str("Location: ");
+    print_pci_location(console, &d.location);
+
+    console.write_line("");
+
+    register_row(console, "Vendor ID", d.vendor_id as u64);
+
+    console.write_line(
+        names.vendor.unwrap_or("Unknown vendor")
+    );
+
+    console.write_line("");
+
+    register_row(console, "Device ID", d.device_id as u64);
+
+    console.write_line(
+        names.device.unwrap_or("Unknown device")
+    );
+
+    console.write_line("");
+
+    console.write_str("Device class: ");
+
+    console.write_line(class_name(
+        d.class,
+        d.subclass,
+        d.programming_interface,
+    ));
+}
+
+fn render_pci_subsystem(
+    console: &mut Console,
+    device: &PciDevice,
+    names: &PciNames<'_>,
+) {
+    console.write_str("Location: ");
+
+    print_pci_location(
+        console,
+        &device.descriptor.location,
+    );
+
+    console.write_line("");
+
+    let Some((vendor, id)) = device.subsystem_ids() else {
+        console.write_line("Subsystem identifiers unavailable.");
+        return;
+    };
+
+    register_row(
+        console,
+        "Subsystem vendor ID",
+        vendor as u64,
+    );
+
+    console.write_line(
+        names.subsystem_vendor.unwrap_or("Unknown vendor")
+    );
+
+    console.write_line("");
+
+    register_row(
+        console,
+        "Subsystem device ID",
+        id as u64,
+    );
+
+    console.write_line(
+        names.subsystem.unwrap_or("Unknown subsystem")
+    );
 }
 
 fn render_gas(console: &mut Console, gas: &GenericAddress) {
@@ -2157,6 +4335,22 @@ fn virtualisation(
 
     console.write_line("");
 
+	if console.is_report() {
+		if let Some(svm) = &svm {
+			let entries = svm.feature_rows();
+
+			return boolean_viewer(
+				console,
+				keyboard,
+				boot_services,
+				"=== SVM CAPABILITIES ===",
+				entries.as_ref(),
+			);
+		}
+
+		return console.report_status();
+	}
+
     if svm.is_some() {
         console.write_line("[ENTER] SVM capabilities");
     }
@@ -2227,6 +4421,18 @@ fn cpu_registers(
         "Paging mode: 4-level"
     });
 
+	if console.is_report() {
+		let entries = state.configuration_rows();
+
+		return boolean_viewer(
+			console,
+			keyboard,
+			boot_services,
+			"=== CPU CONFIGURATION ===",
+			entries.as_ref(),
+		);
+	}
+
     console.write_line("");
     console.write_line("[ENTER] Decoded configuration");
     console.write_line("[ESC] Return to menu");
@@ -2281,6 +4487,19 @@ fn boolean_viewer(
     title: &str,
     entries: &[(&str, bool)],
 ) -> Result<(), EfiStatus> {
+
+	if console.is_report() {
+		console.write_line("");
+		console.write_line(title);
+		console.write_line("");
+
+		for &(name, value) in entries {
+			boolean_row(console, name, value);
+		}
+
+		return console.report_status();
+	}
+
     let (_, rows) = console.dimensions()?;
 
     if rows < 8 {
@@ -2355,6 +4574,31 @@ where
 {
     let page_count = page_count.max(1);
     let mut page = 0usize;
+
+	if console.is_report() {
+		let page_count = page_count.max(1);
+
+		console.write_line("");
+		console.write_line(title);
+
+		for page in 0..page_count {
+			console.write_line("");
+
+			console.write_str("Page ");
+			console.write_usize_dec(page + 1);
+			console.write_str(" / ");
+			console.write_usize_dec(page_count);
+			console.write_line("");
+
+			console.write_line("");
+
+			render(console, page);
+
+			console.report_status()?;
+		}
+
+		return Ok(());
+	}
 
     loop {
         console.clear();
@@ -2637,6 +4881,7 @@ pub fn run(
     boot_services: &BootServices,
     cpu: &CpuFeatures,
     system_table: *mut EfiSystemTable,
+    image_handle: EfiHandle,
 ) -> Result<MenuAction, EfiStatus> {
     let (columns, rows) = console.dimensions()?;
 
@@ -2662,6 +4907,7 @@ pub fn run(
         console.write_line("[6] ACPI diagnostics");
         console.write_line("[7] PCI devices");
         console.write_line("[8] Return to firmware");
+		console.write_line("[9] Export hardware report");
 
         console.write_line("");
         console.write_str("Console: ");
@@ -2688,12 +4934,26 @@ pub fn run(
 
             0x36 => acpi_menu(console, keyboard, boot_services, system_table)?,
 
-            0x37 => pci_information(console, keyboard, boot_services)?,
+            0x37 => pci_information(
+				console,
+				keyboard,
+				boot_services,
+				image_handle,
+			)?,
 
             0x38 => {
                 console.clear();
                 return Ok(MenuAction::Exit);
             }
+
+			0x39 => hardware_report_menu(
+				console,
+				keyboard,
+				boot_services,
+				cpu,
+				system_table,
+				image_handle,
+			)?,
 
             _ => {}
         }

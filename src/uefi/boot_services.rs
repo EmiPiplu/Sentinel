@@ -172,6 +172,15 @@ impl<'bs> PoolBuffer<'bs> {
         })
     }
 
+	pub fn as_slice(&self) -> &[u8] {
+		unsafe {
+			core::slice::from_raw_parts(
+				self.ptr.cast::<u8>(),
+				self.len,
+			)
+		}
+	}
+
     pub fn as_mut_ptr(&mut self) -> *mut EfiVoid {
         self.ptr
     }

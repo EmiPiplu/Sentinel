@@ -1,6 +1,7 @@
 use crate::uefi::pci_io::{EfiPciIoProtocol, PciIo, PciLocation, PCI_IO_PROTOCOL_GUID};
 use crate::uefi::*;
 use crate::pci_capabilities::CapabilityList;
+use crate::pci_extended::ExtendedCapabilityList;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -75,6 +76,16 @@ impl PciDevice {
 			pci,
 		})
     }
+
+	pub fn extended_capabilities(
+		&self,
+		conventional: &CapabilityList,
+	) -> ExtendedCapabilityList {
+		ExtendedCapabilityList::discover(
+			conventional,
+			|offset| self.read_config_dword(offset),
+		)
+	}
 
 	pub fn read_config_dword(
 		&self,

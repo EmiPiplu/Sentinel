@@ -3,7 +3,15 @@ use crate::uefi::console::Console;
 use crate::uefi::{
     BootServices, EfiChar16, EfiStatus, FileHandle, EFI_LOADER_DATA, EFI_LOAD_ERROR, EFI_PAGE_SIZE,
 };
-
+use crate::uefi::{
+    EfiHandle,
+    EfiLoadedImageProtocol,
+    EfiSimpleFileSystemProtocol,
+    PoolBuffer,
+    SimpleFileSystem,
+    EFI_LOADED_IMAGE_PROTOCOL_GUID,
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+};
 pub struct InitrdImage {
     pub physical_start: u64,
     pub physical_end: u64,
@@ -13,6 +21,75 @@ pub struct InitrdImage {
 
     pub size: usize,
     pub capacity: usize,
+}
+
+pub unsafe fn read_diagnostic_archive<'bs>(
+    boot_services: &'bs BootServices,
+    image_handle: EfiHandle,
+) -> Result<PoolBuffer<'bs>, EfiStatus> {
+    let loaded_image =
+        boot_services.handle_protocol::<EfiLoadedImageProtocol>(
+            image_handle,
+            &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+        )?;
+
+    let device_handle = (*loaded_image).device_handle;
+
+    if device_handle.is_null() {
+        return Err(EFI_LOAD_ERROR);
+    }
+
+    let protocol =
+        boot_services.handle_protocol::<EfiSimpleFileSystemProtocol>(
+            device_handle,
+            &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        )?;
+
+    let filesystem =
+        SimpleFileSystem::new(protocol).ok_or(EFI_LOAD_ERROR)?;
+
+    let root = filesystem.open_volume()?;
+
+    let mut path: [EfiChar16; 11] = [
+        'i' as EfiChar16,
+        'n' as EfiChar16,
+        'i' as EfiChar16,
+        't' as EfiChar16,
+        'r' as EfiChar16,
+        'd' as EfiChar16,
+        '.' as EfiChar16,
+        'i' as EfiChar16,
+        'm' as EfiChar16,
+        'g' as EfiChar16,
+        0,
+    ];
+
+    let file = root.open_read(&mut path)?;
+
+    let size = file.file_size(boot_services)?;
+
+    const MAX_INITRD_SIZE: usize = 16 * 1024 * 1024;
+
+    if size == 0 || size > MAX_INITRD_SIZE {
+        return Err(EFI_LOAD_ERROR);
+    }
+
+    let mut buffer =
+        PoolBuffer::new(
+            boot_services,
+            EFI_LOADER_DATA,
+            size,
+        )?;
+
+    file.set_position(0)?;
+
+    let bytes_read = file.read_all(buffer.as_mut_slice())?;
+
+    if bytes_read != size {
+        return Err(EFI_LOAD_ERROR);
+    }
+
+    Ok(buffer)
 }
 
 pub unsafe fn load_initrd(

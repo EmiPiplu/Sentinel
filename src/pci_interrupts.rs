@@ -3,90 +3,12 @@ use crate::pci::PciDevice;
 use crate::pci_capabilities::{
     Capability,
     CapabilityList,
-    CapabilityStatus,
+    CapabilityReader,
+    DecodeError,
 };
 
 use crate::uefi::EfiStatus;
 
-#[derive(Clone, Copy, Debug)]
-pub enum DecodeError {
-    InvalidCapability,
-    ChangedHeader,
-    OutOfBounds(u32),
-    ReadFailed(u32, EfiStatus),
-}
-
-struct CapabilityReader<'a> {
-    device: &'a PciDevice,
-    base: u32,
-    end: u32,
-}
-
-impl<'a> CapabilityReader<'a> {
-    fn new(
-        device: &'a PciDevice,
-        list: &CapabilityList,
-        capability: Capability,
-        expected_id: u8,
-    ) -> Result<Self, DecodeError> {
-        if list.status != CapabilityStatus::Complete
-            || capability.id != expected_id
-            || !list.entries().contains(&capability)
-        {
-            return Err(DecodeError::InvalidCapability);
-        }
-
-        let base = capability.offset as u32;
-
-        // Find the next capability in address order.
-        // Linked-list order is not necessarily address order.
-        let end = list.entries()
-            .iter()
-            .map(|entry| entry.offset as u32)
-            .filter(|&offset| offset > base)
-            .min()
-            .unwrap_or(0x100);
-
-        let reader = Self {
-            device,
-            base,
-            end,
-        };
-
-        let header = reader.read(0)?;
-
-        if header == u32::MAX
-            || header as u8 != capability.id
-            || (header >> 8) as u8 != capability.next
-        {
-            return Err(DecodeError::ChangedHeader);
-        }
-
-        Ok(reader)
-    }
-
-    fn read(
-        &self,
-        relative: u32,
-    ) -> Result<u32, DecodeError> {
-        let offset = self.base
-            .checked_add(relative)
-            .ok_or(DecodeError::OutOfBounds(relative))?;
-
-        let end = offset
-            .checked_add(4)
-            .ok_or(DecodeError::OutOfBounds(offset))?;
-
-        if relative & 3 != 0 || end > self.end {
-            return Err(DecodeError::OutOfBounds(offset));
-        }
-
-        self.device.read_config_dword(offset)
-            .map_err(|status| {
-                DecodeError::ReadFailed(offset, status)
-            })
-    }
-}
 
 pub const CAP_MSI: u8 = 0x05;
 pub const CAP_MSIX: u8 = 0x11;
