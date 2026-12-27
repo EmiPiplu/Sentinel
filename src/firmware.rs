@@ -77,20 +77,36 @@ pub const MEMORY_STATUS_CODE_GUID: EfiGuid = EfiGuid::new(
     [0x8F, 0x41, 0x59, 0x5F, 0xEF, 0x00, 0xA5, 0x02],
 );
 
-pub fn table_name(guid: &EfiGuid) -> &'static str {
+pub fn table_name(guid: &EfiGuid) -> Option<&'static str> {
     match *guid {
-        ACPI_20_GUID => "ACPI 2.0+",
-        ACPI_10_GUID => "ACPI 1.0",
-        SMBIOS_GUID => "SMBIOS",
-        SMBIOS3_GUID => "SMBIOS 3.x",
-        MEMORY_ATTRIBUTES_GUID => "Memory Attributes",
-        LZMA_GUID => "LZMA Decompression",
-        DXE_SERVICES_GUID => "DXE Services",
-        HOB_LIST_GUID => "HOB List",
-        MEMORY_TYPE_INFO_GUID => "Memory Type Information",
-        DEBUG_IMAGE_INFO_GUID => "Debug Image Information",
-        MEMORY_STATUS_CODE_GUID => "Memory Status Code Record",
-        _ => "Unknown configuration table",
+        ACPI_20_GUID => Some("ACPI 2.0+"),
+        ACPI_10_GUID => Some("ACPI 1.0"),
+
+        SMBIOS_GUID => Some("SMBIOS"),
+        SMBIOS3_GUID => Some("SMBIOS 3.x"),
+
+        MEMORY_ATTRIBUTES_GUID =>
+            Some("Memory Attributes"),
+
+        LZMA_GUID =>
+            Some("LZMA Decompression"),
+
+        DXE_SERVICES_GUID =>
+            Some("DXE Services"),
+
+        HOB_LIST_GUID =>
+            Some("HOB List"),
+
+        MEMORY_TYPE_INFO_GUID =>
+            Some("Memory Type Information"),
+
+        DEBUG_IMAGE_INFO_GUID =>
+            Some("Debug Image Information"),
+
+        MEMORY_STATUS_CODE_GUID =>
+            Some("Memory Status Code Record"),
+
+        _ => None,
     }
 }
 

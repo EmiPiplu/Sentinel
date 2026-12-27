@@ -10,6 +10,9 @@ use crate::uefi::console::Console;
 use crate::uefi::input::Keyboard;
 use crate::uefi::{BootServices, EfiStatus};
 use crate::diagnostics::common::{boolean_viewer, decimal_row, register_row};
+use super::handles::export_handle_inventory;
+use super::guid_names::GuidNames;
+use super::protocol_inventory::export_protocol_inventory;
 
 fn export_hardware_report(
     keyboard: &Keyboard,
@@ -17,6 +20,7 @@ fn export_hardware_report(
     cpu: &CpuFeatures,
     system_table: *mut EfiSystemTable,
     image_handle: EfiHandle,
+    names: &GuidNames<'_>,
 ) -> Result<ReportSummary, EfiStatus> {
 
 	if !crate::crc32::self_test() {
@@ -107,13 +111,30 @@ fn export_hardware_report(
     });
 
     section!("UEFI FIRMWARE", |out| {
-        firmware_information(
-            out,
-            keyboard,
-            boot_services,
-            system_table,
-        )
-    });
+		firmware_information(
+			out,
+			keyboard,
+			boot_services,
+			system_table,
+			names,
+		)
+	});
+
+	section!("UEFI PROTOCOL INVENTORY", |out| {
+		export_protocol_inventory(
+			out,
+			boot_services,
+			names,
+		)
+	});
+
+	section!("UEFI HANDLE INVENTORY", |out| {
+		export_handle_inventory(
+			out,
+			boot_services,
+			names,
+		)
+	});
 
     section!("MEMORY MAP", |out| {
         memory_information(
@@ -219,6 +240,7 @@ pub(super) fn hardware_report_menu(
     cpu: &CpuFeatures,
     system_table: *mut EfiSystemTable,
     image_handle: EfiHandle,
+    names: &GuidNames<'_>,
 ) -> Result<(), EfiStatus> {
     console.clear();
 
@@ -227,13 +249,14 @@ pub(super) fn hardware_report_menu(
     console.write_line("Generating report...");
     console.write_line("");
 
-    match export_hardware_report(
-        keyboard,
-        boot_services,
-        cpu,
-        system_table,
-        image_handle,
-    ) {
+	match export_hardware_report(
+		keyboard,
+		boot_services,
+		cpu,
+		system_table,
+		image_handle,
+		names,
+	) {
         Ok(summary) => {
             console.write_line("Report saved successfully.");
             console.write_line("");

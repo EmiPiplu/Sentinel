@@ -11,6 +11,7 @@ pub mod simple_file_system;
 pub mod status;
 pub mod system_table;
 pub mod types;
+pub mod protocols;
 
 pub use boot_services::*;
 pub use file::*;

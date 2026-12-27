@@ -29,6 +29,13 @@ pub type EfiLocateHandleBuffer = unsafe extern "efiapi" fn(
     buffer: *mut *mut EfiHandle,
 ) -> EfiStatus;
 
+pub type EfiProtocolsPerHandle = unsafe extern "efiapi" fn(
+    handle: EfiHandle,
+    protocol_buffer: *mut *mut *mut EfiGuid,
+    protocol_buffer_count: *mut usize,
+) -> EfiStatus;
+
+const ALL_HANDLES: u32 = 0;
 const BY_PROTOCOL: u32 = 2;
 
 pub type EfiHandleProtocol = unsafe extern "efiapi" fn(
@@ -95,13 +102,25 @@ pub struct EfiBootServices {
     pub close_protocol: usize,
     pub open_protocol_information: usize,
 
-    pub protocols_per_handle: usize,
+    pub protocols_per_handle: EfiProtocolsPerHandle,
     pub locate_handle_buffer: EfiLocateHandleBuffer,
     pub locate_protocol: EfiLocateProtocol,
 }
 
 const _: () = {
-    assert!(core::mem::offset_of!(EfiBootServices, locate_handle_buffer) == 312);
+    assert!(
+        core::mem::offset_of!(
+            EfiBootServices,
+            protocols_per_handle
+        ) == 304
+    );
+
+    assert!(
+        core::mem::offset_of!(
+            EfiBootServices,
+            locate_handle_buffer
+        ) == 312
+    );
 };
 
 pub struct HandleBuffer<'bs> {
@@ -134,6 +153,63 @@ impl Drop for HandleBuffer<'_> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             let _ = unsafe { self.boot_services.free_pool(self.ptr.cast()) };
+        }
+    }
+}
+
+#[must_use]
+pub struct ProtocolBuffer<'bs> {
+    boot_services: &'bs BootServices,
+    ptr: *mut *mut EfiGuid,
+    count: usize,
+}
+
+impl ProtocolBuffer<'_> {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn get(&self, index: usize) -> Option<EfiGuid> {
+        if index >= self.count {
+            return None;
+        }
+
+        let guid = unsafe {
+            self.ptr.add(index).read_unaligned()
+        };
+
+        if guid.is_null() {
+            return None;
+        }
+
+        Some(unsafe {
+            guid.read_unaligned()
+        })
+    }
+
+    pub fn contains(&self, guid: &EfiGuid) -> bool {
+        for index in 0..self.count {
+            if self.get(index).as_ref() == Some(guid) {
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
+impl Drop for ProtocolBuffer<'_> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            let _ = unsafe {
+                self.boot_services.free_pool(
+                    self.ptr.cast()
+                )
+            };
         }
     }
 }
@@ -278,38 +354,107 @@ impl BootServices {
 
         Some(Self { table })
     }
-    pub fn locate_handles(&self, protocol: &EfiGuid) -> Result<HandleBuffer<'_>, EfiStatus> {
-        let mut count = 0usize;
-        let mut buffer: *mut EfiHandle = core::ptr::null_mut();
+    pub fn locate_handles(
+		&self,
+		protocol: &EfiGuid,
+	) -> Result<HandleBuffer<'_>, EfiStatus> {
+		self.locate_handle_buffer(
+			BY_PROTOCOL,
+			protocol,
+		)
+	}
 
-        let status = unsafe {
-            ((*self.table).locate_handle_buffer)(
-                BY_PROTOCOL,
-                protocol,
-                core::ptr::null_mut(),
-                &mut count,
-                &mut buffer,
-            )
-        };
+	pub fn locate_all_handles(
+		&self,
+	) -> Result<HandleBuffer<'_>, EfiStatus> {
+		self.locate_handle_buffer(
+			ALL_HANDLES,
+			core::ptr::null(),
+		)
+	}
 
-        if efi_error(status) {
-            return Err(status);
-        }
+	fn locate_handle_buffer(
+		&self,
+		search_type: u32,
+		protocol: *const EfiGuid,
+	) -> Result<HandleBuffer<'_>, EfiStatus> {
+		let mut count = 0usize;
 
-        let result = HandleBuffer {
-            boot_services: self,
-            ptr: buffer,
-            count,
-        };
+		let mut buffer: *mut EfiHandle =
+			core::ptr::null_mut();
 
-        if count > isize::MAX as usize / core::mem::size_of::<EfiHandle>()
-            || (count != 0 && buffer.is_null())
-        {
-            return Err(EFI_LOAD_ERROR);
-        }
+		let status = unsafe {
+			((*self.table).locate_handle_buffer)(
+				search_type,
+				protocol,
+				core::ptr::null_mut(),
+				&mut count,
+				&mut buffer,
+			)
+		};
 
-        Ok(result)
-    }
+		if efi_error(status) {
+			return Err(status);
+		}
+
+		let result = HandleBuffer {
+			boot_services: self,
+			ptr: buffer,
+			count,
+		};
+
+		if count >
+			isize::MAX as usize
+				/ core::mem::size_of::<EfiHandle>()
+			|| (count != 0 && buffer.is_null())
+		{
+			return Err(EFI_LOAD_ERROR);
+		}
+
+		Ok(result)
+	}
+
+	pub fn protocols_per_handle(
+		&self,
+		handle: EfiHandle,
+	) -> Result<ProtocolBuffer<'_>, EfiStatus> {
+		if handle.is_null() {
+			return Err(EFI_INVALID_PARAMETER);
+		}
+
+		let mut count = 0usize;
+
+		let mut buffer: *mut *mut EfiGuid =
+			core::ptr::null_mut();
+
+		let status = unsafe {
+			((*self.table).protocols_per_handle)(
+				handle,
+				&mut buffer,
+				&mut count,
+			)
+		};
+
+		if efi_error(status) {
+			return Err(status);
+		}
+
+		let result = ProtocolBuffer {
+			boot_services: self,
+			ptr: buffer,
+			count,
+		};
+
+		if count >
+			isize::MAX as usize
+				/ core::mem::size_of::<*mut EfiGuid>()
+			|| (count != 0 && buffer.is_null())
+		{
+			return Err(EFI_LOAD_ERROR);
+		}
+
+		Ok(result)
+	}
     pub fn disable_watchdog(&self) -> Result<(), EfiStatus> {
         let status = unsafe { ((*self.table).set_watchdog_timer)(0, 0, 0, core::ptr::null_mut()) };
 

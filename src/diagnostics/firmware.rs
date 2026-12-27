@@ -1,4 +1,10 @@
-use crate::firmware::{table_name, FirmwareInfo};
+use crate::firmware::FirmwareInfo;
+
+use super::guid_names::{
+    GuidNames,
+    decimal_digits,
+    write_bounded,
+};
 use crate::uefi::{EfiSystemTable, EFI_LOAD_ERROR};
 use crate::uefi::console::Console;
 use crate::uefi::input::Keyboard;
@@ -10,8 +16,13 @@ pub(super) fn firmware_information(
     keyboard: &Keyboard,
     boot_services: &BootServices,
     system_table: *mut EfiSystemTable,
+    names: &GuidNames<'_>,
 ) -> Result<(), EfiStatus> {
-    let firmware = unsafe { FirmwareInfo::capture(system_table) }.ok_or(EFI_LOAD_ERROR)?;
+    let (columns, _) = console.dimensions()?;
+
+    let firmware = unsafe {
+        FirmwareInfo::capture(system_table)
+    }.ok_or(EFI_LOAD_ERROR)?;
 
     const TABLES_PER_PAGE: usize = 3;
 
@@ -83,7 +94,20 @@ pub(super) fn firmware_information(
                     console.write_usize_dec(index);
                     console.write_str(": ");
 
-                    console.write_line(table_name(&entry.guid));
+                    let name = names
+						.configuration_table(&entry.guid)
+						.map(|entry| entry.name)
+						.unwrap_or("Unknown configuration table");
+
+					write_bounded(
+						console,
+						name,
+						columns.saturating_sub(
+							decimal_digits(index) + 9
+						),
+					);
+
+					console.write_line("");
 
                     console.write_str("GUID: ");
                     console.write_guid(&entry.guid);

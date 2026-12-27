@@ -30,6 +30,7 @@ mod mcfg;
 mod memory_diagnostics;
 mod memory_types;
 mod paging;
+mod uefi_ids;
 mod pci;
 mod smbios;
 mod stack;
